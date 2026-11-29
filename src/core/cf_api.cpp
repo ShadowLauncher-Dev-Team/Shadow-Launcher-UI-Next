@@ -212,11 +212,20 @@ void CfApi::fetchFilesAsVersions(const QString& modId, const QString& gameVersio
     params.addQueryItem(QStringLiteral("pageSize"), QStringLiteral("50"));
     const QString qs = params.toString(QUrl::FullyEncoded);
     const QString mirrorUrl = kCfMirrorBase + QStringLiteral("/mods/%1/files?").arg(modId) + qs;
+
     const QString officialUrl = kCfOfficialBase + QStringLiteral("/mods/%1/files?").arg(modId) + qs;
 
     getJsonWithFallback(mirrorUrl, officialUrl, false,
-        [done, gameVersion](int status, const QByteArray& body) {
-            if (status != 200) { if (done) done({}, {}); return; }
+        [done, fail, gameVersion](int status, const QByteArray& body) {
+            // 2026-11-27 修（审计 D11 详情页同类问题）：以前非 2xx 走 done({}, {})，
+            // 把「HTTP 失败」伪装成「这个资源没有版本」——详情页因此分不出加载失败。
+            // 交给 fail() 后由 ResourceBackend 发 resourceVersionsFailed，QML 进失败态。
+            // 调用方没传 fail 时仍用 done 兜底结算，否则请求永不结算。
+            if (status != 200) {
+                if (fail) fail(QStringLiteral("HTTP %1").arg(status));
+                else if (done) done({}, {});
+                return;
+            }
             QJsonDocument doc = QJsonDocument::fromJson(body);
             const QJsonArray files = doc.object().value(QStringLiteral("data")).toArray();
 

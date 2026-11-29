@@ -835,6 +835,8 @@ signals:
     void resourcepackDownloadFinished(const QString& slug, bool success, const QString& filePath);
     void resourcepackVersionsLoaded(const QVariantMap& slugToVersions);
     void resourcepackVersionsPartial(const QString& slug, const QStringList& versions, const QVariantMap& details);
+    /// 详情页版本列表拉取失败（转发自 ResourceBackend，QML 按 slug 匹配当前页）
+    void resourceVersionsFailed(const QString& slug, const QString& error);
     void resourcepackVersionsProgress(int done, int total);
 
     void modVersionsLoaded(const QVariantMap& slugToVersions);

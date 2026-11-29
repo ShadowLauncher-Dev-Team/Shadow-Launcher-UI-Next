@@ -534,9 +534,18 @@ Item {
         // 详情页要经过「下载页 → 选 tab → 等网络列表 → 点卡片」才能进来，
         // 自动化里任何一步慢了或点偏了就测不到，所以直接塞一份样本 item。
         if (Qt.application.arguments.indexOf("--ui-res-detail") >= 0) {
-            // iris：必需前置 sodium，覆盖「模组 + 前置一起下载」这条路径（也是之前丢前置的那条）。
+            // --ui-res-detail [slug]：可选参数指定资源。默认 iris（必需前置 sodium，
+            // 覆盖「模组 + 前置一起下载」这条路径，也是之前丢前置的那条）。
+            // 传数字 id 走 CurseForge 链路——验收「版本列表加载失败」时用不存在的 id
+            // （例如 999999999）就能得到真实的 HTTP 404 失败，不需要造假数据。
+            var rdi = Qt.application.arguments.indexOf("--ui-res-detail")
+            var sampleSlug = "iris"
+            if (rdi + 1 < Qt.application.arguments.length) {
+                var nextArg = String(Qt.application.arguments[rdi + 1])
+                if (nextArg.indexOf("--") !== 0) sampleSlug = nextArg
+            }
             var sample = {
-                slug: "iris",
+                slug: sampleSlug,
                 title: "Iris Shaders",
                 zh: "",
                 desc: "A modern shaders mod for Minecraft intended to be compatible with existing OptiFine shader packs.",
