@@ -3,6 +3,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
 import QtQuick.Controls
+import QtQuick.Effects
 import ShadowLauncher.Next
 
 // 资源库列表（A 方案「货架式」）：五类共用，按 tabIndex 参数化
@@ -712,6 +713,8 @@ Item {
         signal picked(string value)
 
 
+
+
         readonly property string shown: {
             for (var i = 0; i < options.length; ++i)
                 if (options[i].value === current) return options[i].label
@@ -809,7 +812,34 @@ Item {
             exit: Transition {
                 NumberAnimation { target: ddPop.contentItem; property: "opacity"; from: 1; to: 0; duration: Theme.durFast; easing.type: Theme.easeExit }
             }
-            background: Rectangle { color: Theme.bgCard2; border.width: 1; border.color: Theme.line2; radius: Theme.rSm }
+            // ── 给弹层加投影（2026-12-01）──
+            // 像素实测：弹层背景 Theme.bgCard2 = #0b0d12，页面背景 Theme.bg = #08090d，
+            // 只差 3 个色阶 —— 弹层等于没有底色，肉眼看不到它的"框"。
+            // 于是唯一有对比度的就是那块高亮，看起来就像「一个色块浮在页面上、
+            // 跟底下没有关系」。这正是用户说的「高亮和框完全独立」的真正原因，
+            // 与高亮的圆角/宽度无关（那两处改了半天没有效果就是因为打错了靶）。
+            // 用阴影把弹层从页面里"抬起来"，框就成立了，高亮自然成为框内的一行。
+            background: Item {
+                Rectangle {
+                    id: ddPanel
+                    anchors.fill: parent
+                    radius: Theme.rSm
+                    // 面板色用既有的 bgRaised（比页面亮一档，语义就是"抬起的面板"），
+                    // 不再自造偏亮的颜色 —— 之前试过 #191f2a，与整体暗色调脱节、发灰难看。
+                    // 暗色界面区分层次靠「边框 + 阴影」，不是靠把面板刷亮。
+                    color: Theme.bgRaised
+                    border.width: 1
+                    border.color: Theme.line3
+                    layer.enabled: true
+                    layer.effect: MultiEffect {
+                        shadowEnabled: true
+                        shadowColor: "#000000"
+                        shadowBlur: 0.55
+                        shadowVerticalOffset: 7
+                        shadowOpacity: 0.6
+                    }
+                }
+            }
             contentItem: ListView {
                 clip: true
                 model: dd.options

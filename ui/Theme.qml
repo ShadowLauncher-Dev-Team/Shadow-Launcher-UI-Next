@@ -32,6 +32,10 @@ QtObject {
     readonly property color sidebar:  dark ? "#0a0b0f" : "#e6ebf3"
     readonly property color bgCard2:  dark ? "#0b0d12" : "#f7f9fc"
     readonly property color bgCard:   dark ? "#0d1016" : "#ffffff"
+    // 浮层面板（下拉菜单、气泡等）：必须比页面明显亮一档，否则面板等于隐形。
+    // 实测教训（2026-12-01）：下拉用 bgCard2(#0b0d12) 而页面是 #08090d，
+    // 只差 3 个色阶 —— 用户看到的就只有"一块高亮浮在页面上、和底下没有关系"，
+    // 完全意识不到那里有个菜单框。加阴影也救不了：黑阴影压在近黑页面上看不见。
     readonly property color bgInput:  dark ? "#0f131a" : "#ffffff"
     readonly property color bgHover:  dark ? "#151a23" : "#e9eef6"
     readonly property color bgRaised: dark ? "#12151c" : "#ffffff"
