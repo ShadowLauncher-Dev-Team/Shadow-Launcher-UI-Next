@@ -48,6 +48,9 @@ Item {
     property string selGame: ""
     property string selLoader: ""
     property bool loadingVersions: false
+    // 版本列表拉取失败时的具体原因；空串 = 没失败。
+    // 与「这个资源确实没有版本」严格分开：后者 versions 为空但这里为空串。
+    property string versionsError: ""
     property bool showOld: false
     property var deps: []
     property var depChecked: ({})
@@ -174,6 +177,7 @@ Item {
 
     function loadVersions() {
         page.versions = []
+        page.versionsError = ""
         page.gameList = []
         page.loaderList = []
         page.deps = []
@@ -182,6 +186,14 @@ Item {
         page.selLoader = ""
         if (!page.b || slug.length === 0) return
         page.loadingVersions = true
+        // --ui-res-detail-fail：强制进入「版本列表加载失败」态（截图验收用）。
+        // 真实失败在自动化里不好造：CF 的 404 常常在重试后回一个 200 空数据，
+        // 那是「成功但没数据」，不能算失败。这个钩子只用于看外观，不影响任何真实逻辑。
+        if (Qt.application.arguments.indexOf("--ui-res-detail-fail") >= 0) {
+            page.versionsError = qsTr("网络连接失败：无法连接到 CurseForge")
+            page.loadingVersions = false
+            return
+        }
         var isCf = /^[0-9]+$/.test(slug)
         if (page.kind === "mod") {
             if (isCf) page.b.fetchModVersionsCf(slug); else page.b.fetchModVersions([slug])
@@ -313,6 +325,15 @@ Item {
         function onModVersionsPartial(s, vers, details) { page.applyVersions(s, vers, details) }
         function onShaderVersionsPartial(s, vers, details) { page.applyVersions(s, vers, details) }
         function onResourcepackVersionsPartial(s, vers, details) { page.applyVersions(s, vers, details) }
+        // 版本列表拉取失败（断网 / HTTP 非 2xx / 引擎未初始化）。
+        // 以前后端在这种情况下发空 Partial，页面显示「没有匹配的文件」——把网络故障
+        // 说成「这个资源没有版本」，用户会以为资源有问题。现在单独进失败态并可重试。
+        function onResourceVersionsFailed(s, err) {
+            if (s !== page.slug) return
+            page.versions = []
+            page.loadingVersions = false
+            page.versionsError = err || qsTr("未知错误")
+        }
         // CF 依赖走这条：后端映射出名称/图标，但不带前置文件的 url/filename，
         // 所以只做展示提示（manualOnly），不进批量下载队列。
         function onCfDependenciesResolved(modId, deps) {
@@ -974,8 +995,9 @@ Item {
                     anchors.left: parent.left; anchors.leftMargin: 18
                     anchors.bottom: parent.bottom; anchors.bottomMargin: 14
                     text: page.loadingVersions ? qsTr("正在读取版本…")
-                        : (page.selGame.length === 0 ? qsTr("选择版本后，加载器只列出该版本实际有文件的项")
-                           : qsTr("%1 个加载器 · 该组合 %2 个版本").arg(page.loaderList.length).arg(page.comboList.length))
+                        : (page.versionsError.length > 0 ? qsTr("版本列表读取失败，可点右侧「重试」")
+                           : (page.selGame.length === 0 ? qsTr("选择版本后，加载器只列出该版本实际有文件的项")
+                              : qsTr("%1 个加载器 · 该组合 %2 个版本").arg(page.loaderList.length).arg(page.comboList.length)))
                     color: Theme.fg3; font.family: Theme.fontFamily; font.pixelSize: 10
                 }
             }
@@ -985,7 +1007,9 @@ Item {
                 id: fileCard
                 anchors.left: parent.left; anchors.right: parent.right
                 anchors.top: pickCard.bottom; anchors.topMargin: 12
-                height: 92; radius: Theme.rSm
+                // 失败态多一行原因，卡片长高 20px（正常态仍是 92，视觉零变化）
+                height: page.versionsError.length > 0 ? 112 : 92
+                radius: Theme.rSm
                 color: Theme.bgCard2; border.width: 1; border.color: Theme.line
                 opacity: (page.revealStep >= 2 ? 1 : 0)
                 Behavior on opacity { NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeEnter } }
@@ -1002,6 +1026,8 @@ Item {
                 }
                 Text {
                     id: fileTag
+                    // 失败时不显示「最新」：版本都没读到，谈不上哪个是最新
+                    visible: page.versionsError.length === 0
                     // ── 不能用写死偏移 ──
                     // anchors.leftMargin 假设标题宽度固定；英文「Downloadable versions」比中文宽，会直接压在标题上。
                     // 这里锚在标题文字右侧，任何语言都不会重叠。
@@ -1048,6 +1074,7 @@ Item {
                 Text {
                     anchors.right: parent.right; anchors.rightMargin: 18; anchors.top: parent.top; anchors.topMargin: 16
                     text: page.currentFile ? ((page.currentFile.date || "") + "   " + page.fmtSize(page.currentFile.size)) : ""
+                    visible: page.versionsError.length === 0
                     color: Theme.fg3; font.family: Theme.fontFamily; font.pixelSize: 10
                     opacity: page.fileFlash ? 0.35 : 1
                     Behavior on opacity { NumberAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard } }
@@ -1062,11 +1089,36 @@ Item {
                     anchors.top: parent.top; anchors.topMargin: 54
                     anchors.right: dlBtn.left; anchors.rightMargin: 16
                     text: page.currentFile ? (page.currentFile.filename || page.currentFile.version) : qsTr("没有匹配的文件")
+                    // 失败态下由下面那块「加载失败 + 原因」顶替，不再显示「没有匹配的文件」
+                    visible: page.versionsError.length === 0
                     color: page.currentFile ? Theme.fg : Theme.fg3
                     font.family: Theme.fontFamily; font.pixelSize: 12
                     elide: Text.ElideMiddle
                     opacity: page.fileFlash ? 0.35 : 1
                     Behavior on opacity { NumberAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard } }
+                }
+                // ── 失败态：标题 + 具体原因（后端给的是「HTTP 404」「网络连接失败」这类）──
+                // 与资源页搜索失败同一套写法：标题用 fg2、原因用 fg3、右侧描边「重试」，
+                // 两个页面长得一样，用户不用重新学。
+                Column {
+                    anchors.left: parent.left; anchors.leftMargin: 18
+                    anchors.right: retryBtn.left; anchors.rightMargin: 16
+                    anchors.top: parent.top; anchors.topMargin: 48
+                    spacing: 4
+                    visible: page.versionsError.length > 0
+                    Text {
+                        text: qsTr("加载失败")
+                        color: Theme.fg2; font.family: Theme.fontFamily
+                        font.pixelSize: 12; font.weight: Font.DemiBold
+                    }
+                    Text {
+                        width: parent.width
+                        text: page.versionsError
+                        color: Theme.fg3; font.family: Theme.fontFamily; font.pixelSize: 10
+                        wrapMode: Text.WordWrap
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                    }
                 }
                 SButton {
                     id: dlBtn
@@ -1075,8 +1127,31 @@ Item {
                     implicitWidth: 88; implicitHeight: 32
                     radius: Theme.rSm
                     text: qsTr("下载")
+                    visible: page.versionsError.length === 0
                     enabled: page.currentFile !== null
                     onClicked: page.installLatest()
+                }
+                // 重试：复用 loadVersions（会清空 versions/versionsError 并重新发起请求）
+                Rectangle {
+                    id: retryBtn
+                    anchors.right: parent.right; anchors.rightMargin: 18
+                    anchors.top: parent.top; anchors.topMargin: 50
+                    width: 88; height: 32; radius: Theme.rSm
+                    visible: page.versionsError.length > 0
+                    color: retryHover.containsMouse ? Theme.bgHover : "transparent"
+                    border.width: 1; border.color: Theme.line2
+                    Behavior on color { ColorAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard } }
+                    Text {
+                        anchors.centerIn: parent
+                        text: qsTr("重试")
+                        color: Theme.fg2; font.family: Theme.fontFamily; font.pixelSize: 12
+                    }
+                    MouseArea {
+                        id: retryHover
+                        anchors.fill: parent; hoverEnabled: true
+                        cursorShape: Qt.PointingHandCursor
+                        onClicked: page.loadVersions()
+                    }
                 }
             }
 

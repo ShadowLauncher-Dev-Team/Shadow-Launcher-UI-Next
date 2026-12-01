@@ -860,6 +860,8 @@ ShadowBackend::ShadowBackend(QObject* parent)
             this, &ShadowBackend::resourcepackVersionsLoaded);
     connect(m_resource, &ResourceBackend::resourcepackVersionsPartial,
             this, &ShadowBackend::resourcepackVersionsPartial);
+    connect(m_resource, &ResourceBackend::resourceVersionsFailed,
+            this, &ShadowBackend::resourceVersionsFailed);
     connect(m_resource, &ResourceBackend::resourcepackVersionsProgress,
             this, &ShadowBackend::resourcepackVersionsProgress);
     connect(m_resource, &ResourceBackend::modVersionsLoaded,

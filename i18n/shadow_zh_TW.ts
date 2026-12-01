@@ -1713,256 +1713,281 @@
 <context>
     <name>ResourceDetailPage</name>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="105"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="108"/>
         <source>已完成 %1</source>
         <translation>已完成 %1</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="106"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="109"/>
         <source>失败 %1</source>
         <translation>失敗 %1</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="109"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="112"/>
         <source>下载中 %1%2 %3</source>
         <translation>下載中 %1%2 %3</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="399"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="420"/>
         <source>%1 亿</source>
         <translation>%1 億</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="394"/>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="400"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="415"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="421"/>
         <source>%1 万</source>
         <translation>%1 萬</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="395"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="193"/>
+        <source>网络连接失败：无法连接到 CurseForge</source>
+        <translation>網路連線失敗：無法連線到 CurseForge</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="335"/>
+        <source>未知错误</source>
+        <translation>未知錯誤</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="416"/>
         <source>%1M</source>
         <translation>%1M</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="396"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="417"/>
         <source>%1K</source>
         <translation>%1K</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="418"/>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="473"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="439"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="494"/>
         <source>该组合没有可下载文件</source>
         <translation>該組合沒有可下載檔案</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="471"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="492"/>
         <source>前置还在解析，请稍候</source>
         <translation>前置仍在解析，請稍候</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="488"/>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="622"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="509"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="643"/>
         <source>已取消</source>
         <translation>已取消</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="525"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="546"/>
         <source>没有可下载的文件</source>
         <translation>沒有可下載的檔案</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="570"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="591"/>
         <source>已提交 %1 个文件</source>
         <translation>已提交 %1 個檔案</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="587"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="608"/>
         <source>已提交下载</source>
         <translation>已提交下載</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="597"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="618"/>
         <source>选择保存位置（共 %1 个文件，其余存入同一文件夹）</source>
         <translation>選擇儲存位置（共 %1 個檔案，其餘存入同一資料夾）</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="598"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="619"/>
         <source>选择保存位置</source>
         <translation>選擇儲存位置</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="612"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="633"/>
         <source>开始下载 %1</source>
         <translation>開始下載 %1</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="653"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="674"/>
         <source>返回</source>
         <translation>返回</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="788"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="809"/>
         <source>下载量</source>
         <translation>下載量</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="793"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="814"/>
         <source>版本</source>
         <translation>版本</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="801"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="822"/>
         <source>更新</source>
         <translation>更新</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="835"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="856"/>
         <source>本次安装</source>
         <translation>本次安裝</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="841"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="862"/>
         <source>未选择版本</source>
         <translation>未選擇版本</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="849"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="870"/>
         <source>+ %1 个必需前置</source>
         <translation>+ %1 個必需前置</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="857"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="878"/>
         <source>下载 %1 个文件</source>
         <translation>下載 %1 個檔案</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="857"/>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1077"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="878"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1129"/>
         <source>下载</source>
         <translation>下載</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="866"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="887"/>
         <source>多文件：选一次文件夹，全部存入</source>
         <translation>多檔案：選一次資料夾，全部存入</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="866"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="887"/>
         <source>下载时由你选择保存位置</source>
         <translation>下載時由你選擇儲存位置</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="913"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="934"/>
         <source>游戏版本</source>
         <translation>遊戲版本</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="924"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="945"/>
         <source>选择版本</source>
         <translation>選擇版本</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="943"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="964"/>
         <source>加载器</source>
         <translation>載入器</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="957"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="978"/>
         <source>先选版本</source>
         <translation>先選版本</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="976"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="997"/>
         <source>正在读取版本…</source>
         <translation>正在讀取版本…</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="977"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="998"/>
+        <source>版本列表读取失败，可点右侧「重试」</source>
+        <translation>版本列表讀取失敗，可點右側「重試」</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="999"/>
         <source>选择版本后，加载器只列出该版本实际有文件的项</source>
         <translation>選擇版本後，載入器只列出該版本實際有檔案的項</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="978"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1000"/>
         <source>%1 个加载器 · 该组合 %2 个版本</source>
         <translation>%1 個載入器 · 該組合 %2 個版本</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1000"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1024"/>
         <source>可下载版本</source>
         <translation>可下載版本</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1013"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1039"/>
         <source>最新 · 另有 %1 个旧版</source>
         <translation>最新 · 另有 %1 個舊版</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1013"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1039"/>
         <source>最新</source>
         <translation>最新</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1064"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1091"/>
         <source>没有匹配的文件</source>
         <translation>沒有符合的檔案</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1102"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1110"/>
+        <source>加载失败</source>
+        <translation>載入失敗</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1146"/>
+        <source>重试</source>
+        <translation>重試</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1177"/>
         <source>该组合下还有 %1 个旧版本</source>
         <translation>該組合下還有 %1 個舊版本</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1108"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1183"/>
         <source>收起</source>
         <translation>收起</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1108"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1183"/>
         <source>展开</source>
         <translation>展開</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1219"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1294"/>
         <source>前置模组</source>
         <translation>前置模組</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1289"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1364"/>
         <source>仅提示</source>
         <translation>僅提示</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1290"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1365"/>
         <source>必需</source>
         <translation>必需</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1290"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1365"/>
         <source>可选</source>
         <translation>可選</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="561"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="582"/>
         <source> 等 %1 个</source>
         <translation> 等 %1 個</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="562"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="583"/>
         <source>%1 个前置没有可用的下载信息，已跳过：%2</source>
         <translation>%1 個前置沒有可用的下載資訊，已略過：%2</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="776"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="797"/>
         <source>MC百科</source>
         <translation>MC百科</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1012"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1038"/>
         <source>已选旧版本</source>
         <translation>已選舊版本</translation>
     </message>
     <message>
-        <location filename="../ui/pages/ResourceDetailPage.qml" line="1038"/>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1064"/>
         <source>回到最新</source>
         <translation>回到最新</translation>
     </message>
@@ -3114,7 +3139,7 @@
         <location filename="../src/backend/account_backend.cpp" line="244"/>
         <location filename="../src/backend/account_backend.cpp" line="1825"/>
         <source>账号数量已达上限（%1 个），请先移除不用的账号再添加</source>
-        <translation type="unfinished"></translation>
+        <translation type="unfinished">帳號數量已達上限（%1 個），請先移除不用的帳號再新增</translation>
     </message>
     <message>
         <location filename="../src/backend/account_backend.cpp" line="278"/>
@@ -6865,37 +6890,44 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/resource_backend.cpp" line="2470"/>
+        <location filename="../src/backend/resource_backend.cpp" line="2343"/>
+        <location filename="../src/backend/resource_backend.cpp" line="2355"/>
+        <location filename="../src/backend/resource_backend.cpp" line="2367"/>
+        <source>下载引擎未初始化</source>
+        <translation>下載引擎未初始化</translation>
+    </message>
+    <message>
+        <location filename="../src/backend/resource_backend.cpp" line="2476"/>
         <source>[依赖] %1 → Modrinth: %2</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/resource_backend.cpp" line="2570"/>
+        <location filename="../src/backend/resource_backend.cpp" line="2576"/>
         <source>[警告]️ 已有下载任务进行中</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/resource_backend.cpp" line="2577"/>
+        <location filename="../src/backend/resource_backend.cpp" line="2583"/>
         <source>[搜索] 正在查找资源包 %1 ...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/resource_backend.cpp" line="2611"/>
+        <location filename="../src/backend/resource_backend.cpp" line="2617"/>
         <source>找到 %1 个结果</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/resource_backend.cpp" line="2706"/>
+        <location filename="../src/backend/resource_backend.cpp" line="2712"/>
         <source>[完成] %1 下载完成</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/resource_backend.cpp" line="2708"/>
+        <location filename="../src/backend/resource_backend.cpp" line="2714"/>
         <source>[失败] %1 下载失败，请检查版本兼容性</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/resource_backend.cpp" line="2756"/>
+        <location filename="../src/backend/resource_backend.cpp" line="2762"/>
         <source>找到 %1 个资源包</source>
         <translation type="unfinished"></translation>
     </message>
@@ -7093,245 +7125,245 @@
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="905"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="907"/>
         <source>下载失败</source>
         <translation type="unfinished">下載失敗</translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="953"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="955"/>
         <source>已取消</source>
         <translation type="unfinished">已取消</translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="1418"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="1420"/>
         <source>今天 %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="1419"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="1421"/>
         <source>昨天 %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="1420"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="1422"/>
         <source>%1 天前</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="1724"/>
-        <location filename="../src/backend/shadow_backend.cpp" line="1799"/>
-        <location filename="../src/backend/shadow_backend.cpp" line="1817"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="1726"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="1801"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="1819"/>
         <source>原版</source>
         <translation type="unfinished">原版</translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="1897"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="1899"/>
         <source>已扫描 %1 个已安装版本</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2166"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2168"/>
         <source>正在扫描 Java 环境...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2182"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2184"/>
         <source>[JVM] GC参数已更新: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2193"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2195"/>
         <source>[GAME] 游戏附加参数已更新: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2204"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2206"/>
         <source>[GPU] 高性能显卡模式: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2380"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2382"/>
         <source>用户手动选择 Java 环境...</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2404"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2406"/>
         <source>外部 .minecraft 遵循原布局，不可切换版本隔离</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2448"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2450"/>
         <source>已切换到外部 .minecraft: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2472"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2474"/>
         <source>已恢复默认游戏目录: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2497"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2499"/>
         <source>选择保存文件夹</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2526"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2528"/>
         <source>已打开游戏目录</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2535"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2537"/>
         <source>已打开最新日志</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2555"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2557"/>
         <source>已打开日志目录</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2563"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2565"/>
         <source>已打开启动器日志目录</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2576"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2578"/>
         <source>已打开崩溃日志</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2588"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2590"/>
         <source>已打开崩溃日志 (隔离目录)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2655"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2657"/>
         <source>正版令牌已过期且无刷新令牌，导出脚本将以离线方式启动（Realms 不可用）</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2678"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2680"/>
         <source>正版令牌已过期且刷新失败，导出脚本将以离线方式启动（Realms 不可用）</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2733"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2735"/>
         <source>已打开存档文件夹</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2745"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2747"/>
         <source>已打开截图文件夹</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2757"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2759"/>
         <source>已打开 Mod 文件夹</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2769"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2771"/>
         <source>已打开资源包文件夹</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="2777"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="2779"/>
         <source>已打开光影包文件夹</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3272"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3274"/>
         <source>正版令牌已过期且没有刷新令牌，本次启动将以离线身份进入（请重新登录正版账号）</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3295"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3297"/>
         <source>正版令牌过期且刷新失败（网络或账号问题），本次以离线身份进入</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3777"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3779"/>
         <source>选择皮肤图片</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3778"/>
-        <location filename="../src/backend/shadow_backend.cpp" line="3896"/>
-        <location filename="../src/backend/shadow_backend.cpp" line="3929"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3780"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3898"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3931"/>
         <source>PNG 图片 (*.png)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3784"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3786"/>
         <source>无法读取图片</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3791"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3793"/>
         <source>皮肤尺寸必须为 64x64 或 64x32，当前为 %1x%2</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3796"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3798"/>
         <source>已选择皮肤: %1 (%2x%3)</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3803"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3805"/>
         <source>账户后端未就绪</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3832"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3834"/>
         <source>离线账号无法更换皮肤（仅正版账号支持上传）</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3843"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3845"/>
         <source>未就绪</source>
         <translation type="unfinished">未就緒</translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3861"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3863"/>
         <source>获取皮肤信息失败: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3878"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3880"/>
         <source>未找到活跃皮肤</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3889"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3891"/>
         <source>皮肤纹理下载失败: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3895"/>
-        <location filename="../src/backend/shadow_backend.cpp" line="3928"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3897"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3930"/>
         <source>保存皮肤文件</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3904"/>
-        <location filename="../src/backend/shadow_backend.cpp" line="3933"/>
-        <location filename="../src/backend/shadow_backend.cpp" line="3944"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3906"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3935"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3946"/>
         <source>皮肤已保存到: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3906"/>
-        <location filename="../src/backend/shadow_backend.cpp" line="3948"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3908"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3950"/>
         <source>保存失败: %1</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="3924"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="3926"/>
         <source>没有可保存的皮肤</source>
         <translation type="unfinished"></translation>
     </message>
     <message>
-        <location filename="../src/backend/shadow_backend.cpp" line="5291"/>
+        <location filename="../src/backend/shadow_backend.cpp" line="5293"/>
         <source>自动重启失败，请手动重新打开启动器以完成更新</source>
         <translation type="unfinished"></translation>
     </message>
@@ -8504,7 +8536,7 @@
         <translation>已取消</translation>
     </message>
     <message>
-        <location filename="../ui/StageShell.qml" line="1168"/>
+        <location filename="../ui/StageShell.qml" line="1177"/>
         <source>这里不接受这种文件</source>
         <translation>這裡不接受這種檔案</translation>
     </message>

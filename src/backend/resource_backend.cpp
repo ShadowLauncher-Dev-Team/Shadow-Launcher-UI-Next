@@ -2338,32 +2338,38 @@ void ResourceBackend::prefetchDatapacks(const QString& query, const QString& cat
 // ── CurseForge 详情页版本（复用 modVersionsPartial 等信号）──
 void ResourceBackend::fetchModVersionsCf(const QString& modId, const QString& gameVersion, const QString& loader)
 {
-    if (!m_cfApi) { emit modVersionsPartial(modId, {}, {}); return; }
+    // 失败必须走 resourceVersionsFailed：以前发空 Partial，QML 分不出「加载失败」和
+    // 「这个资源真的没有版本」，用户看到的是「没有匹配的文件」（审计：详情页无错误态）。
+    if (!m_cfApi) { emit resourceVersionsFailed(modId, tr("下载引擎未初始化")); return; }
     m_cfApi->fetchFilesAsVersions(modId, gameVersion, loader,
         [this, modId](const QStringList& versions, const QVariantMap& details) {
             emit modVersionsPartial(modId, versions, details);
         },
-        [this, modId](const QString&) { emit modVersionsPartial(modId, {}, {}); });
+        [this, modId](const QString& err) { emit resourceVersionsFailed(modId, err); });
 }
 
 void ResourceBackend::fetchShaderVersionsCf(const QString& modId, const QString& gameVersion, const QString& loader)
 {
-    if (!m_cfApi) { emit shaderVersionsPartial(modId, {}, {}); return; }
+    // 失败必须走 resourceVersionsFailed：以前发空 Partial，QML 分不出「加载失败」和
+    // 「这个资源真的没有版本」，用户看到的是「没有匹配的文件」（审计：详情页无错误态）。
+    if (!m_cfApi) { emit resourceVersionsFailed(modId, tr("下载引擎未初始化")); return; }
     m_cfApi->fetchFilesAsVersions(modId, gameVersion, loader,
         [this, modId](const QStringList& versions, const QVariantMap& details) {
             emit shaderVersionsPartial(modId, versions, details);
         },
-        [this, modId](const QString&) { emit shaderVersionsPartial(modId, {}, {}); });
+        [this, modId](const QString& err) { emit resourceVersionsFailed(modId, err); });
 }
 
 void ResourceBackend::fetchResourcepackVersionsCf(const QString& modId, const QString& gameVersion, const QString& loader)
 {
-    if (!m_cfApi) { emit resourcepackVersionsPartial(modId, {}, {}); return; }
+    // 失败必须走 resourceVersionsFailed：以前发空 Partial，QML 分不出「加载失败」和
+    // 「这个资源真的没有版本」，用户看到的是「没有匹配的文件」（审计：详情页无错误态）。
+    if (!m_cfApi) { emit resourceVersionsFailed(modId, tr("下载引擎未初始化")); return; }
     m_cfApi->fetchFilesAsVersions(modId, gameVersion, loader,
         [this, modId](const QStringList& versions, const QVariantMap& details) {
             emit resourcepackVersionsPartial(modId, versions, details);
         },
-        [this, modId](const QString&) { emit resourcepackVersionsPartial(modId, {}, {}); });
+        [this, modId](const QString& err) { emit resourceVersionsFailed(modId, err); });
 }
 
 // ── CF 详情页前置依赖解析（Modrinth 优先映射）──

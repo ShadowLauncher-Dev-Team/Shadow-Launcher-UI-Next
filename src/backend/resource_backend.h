@@ -157,6 +157,10 @@ signals:
     /// kind: mod | shader | resourcepack | modpack | datapack
     /// 与「请求成功但 0 条」严格分开：那种情况只发结果信号（空列表），走「没有结果」态。
     void resourceSearchFailed(const QString& kind, const QString& error);
+    /// 详情页**版本列表**拉取失败（与 *VersionsPartial 互斥：失败时不再发空列表）。
+    /// 不区分 mod / shader / resourcepack：QML 侧只按 slug 匹配当前页，
+    /// 收到就进失败态，避免「加载失败」被画成「这个资源没有版本」。
+    void resourceVersionsFailed(const QString& slug, const QString& error);
     void resourcepackDownloadFinished(const QString& slug, bool success, const QString& filePath);
     void resourcepackVersionsLoaded(const QVariantMap& slugToVersions);
     void resourcepackVersionsPartial(const QString& slug, const QStringList& versions, const QVariantMap& details);
