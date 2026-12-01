@@ -28,6 +28,36 @@ using namespace ShadowLauncher;
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
+
+    // ── search 模式：验证搜索结果的 loader / loadersList 形状 ──
+    // 资源页的筛选下拉就是从这里取值的：loader 若是整串（"Fabric,Forge,NeoForge"）
+    // 就会变成一个垃圾选项；loadersList 若是字符串，QML 按字符遍历会得到 ","、"F"。
+    if (argc > 1 && QString::fromLocal8Bit(argv[1]) == QLatin1String("search")) {
+        ResourceFetchEngine eng(QDir::tempPath() + "/sl_cfs_" + QString::number(QCoreApplication::applicationPid()));
+        CfApi a(&eng);
+        bool ok = false;
+        QVariantList items;
+        a.search(6, QStringLiteral("jei"), 0, QString(), QString(), 0, 6,
+                 [&](const QVariantList& list, int) { items = list; ok = true; },
+                 [&](const QString& e) { std::printf("  search 失败: %s\n", qPrintable(e)); ok = true; });
+        QElapsedTimer t; t.start();
+        while (!ok && t.elapsed() < 30000) { QCoreApplication::processEvents(QEventLoop::AllEvents, 100); QThread::msleep(50); }
+        std::printf("  条目数: %d\n", items.size());
+        int bad = 0;
+        for (int i = 0; i < items.size(); ++i) {
+            const QVariantMap m = items.at(i).toMap();
+            const QString loader = m.value(QStringLiteral("loader")).toString();
+            const QVariant ll = m.value(QStringLiteral("loadersList"));
+            const QString llDesc = (ll.userType() == QMetaType::QStringList)
+                                     ? ll.toStringList().join(QLatin1Char('|'))
+                                     : QStringLiteral("<%1>").arg(ll.typeName());
+            std::printf("    loader=%-12s loadersList=%s\n", qPrintable(loader), qPrintable(llDesc));
+            if (loader.contains(QLatin1Char(','))) ++bad;          // 整串 = 缺陷复发
+        }
+        std::printf("\n=== %s ===\n", bad == 0 ? "PASS" : "FAIL");
+        return bad == 0 ? 0 : 1;
+    }
+
     const QString projectId = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("328085");
     const int minExpect = argc > 2 ? QString::fromLocal8Bit(argv[2]).toInt() : 0;
     // 可选：按某个 MC 版本过滤（验证「选中版本后按需补拉」这条路径）

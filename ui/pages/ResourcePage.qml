@@ -165,22 +165,43 @@ Item {
     function sourceArg() { return page.source === 1 ? "modrinth" : (page.source === 2 ? "curseforge" : "") }
 
     // 加载器下拉选项：只从本轮实际返回的条目里取（不写死 fabric/forge/neoforge）
+    //
+    // 2026-12-01 修（下拉里出现逗号、单个字母、「Fabric,Forge,NeoFo...」整串这类垃圾项）：
+    //  · 后端 loader 在 CurseForge 链路曾是 join 后的整串 → 整串被当成一个选项；
+    //  · loadersList 在资源包/整合包池曾被后端 join 成字符串 → 这里按下标遍历
+    //    等于逐字符取，逗号和大写首字母全成了选项。
+    // 两种来源、两种类型都可能出现，所以统一做「拆逗号 → 去空白 → 转小写 →
+    // 只认已知加载器 → 按小写去重」，显示名单独映射（否则 fabric/Fabric 会重复两次）。
     readonly property var loaderOptions: {
+        var known = {
+            "fabric": "Fabric", "forge": "Forge", "neoforge": "NeoForge",
+            "quilt": "Quilt", "liteloader": "LiteLoader", "rift": "Rift",
+            "iris": "Iris", "optifine": "OptiFine"
+        }
         var set = {}
+        function absorb(v) {
+            if (v === undefined || v === null) return
+            if (Array.isArray(v)) {
+                for (var i = 0; i < v.length; ++i) absorb(v[i])
+                return
+            }
+            var parts = String(v).split(",")
+            for (var p = 0; p < parts.length; ++p) {
+                var t = parts[p].trim().toLowerCase()
+                if (t.length > 0 && known[t] !== undefined) set[t] = true
+            }
+        }
         for (var i = 0; i < page.pool.length; ++i) {
             var r = page.pool[i] || ({})
-            if (r.loader) set[r.loader] = true
-            var ll = r.loadersList
-            if (ll && ll.length) {
-                for (var k = 0; k < ll.length; ++k) if (ll[k]) set[ll[k]] = true
-            }
+            absorb(r.loader)
+            absorb(r.loadersList)
         }
         var keys = []
         for (var key in set) keys.push(key)
         keys.sort()
         var out = [{ label: qsTr("全部加载器"), value: "" }]
         for (var n = 0; n < keys.length; ++n)
-            out.push({ label: keys[n].charAt(0).toUpperCase() + keys[n].slice(1), value: keys[n] })
+            out.push({ label: known[keys[n]], value: keys[n] })
         return out
     }
 
