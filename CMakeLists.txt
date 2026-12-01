@@ -803,6 +803,19 @@ if(SHADOW_BUILD_MODPACK_SELFTEST)
     target_include_directories(RoomCodeTest PRIVATE src)
     target_link_libraries(RoomCodeTest PRIVATE Qt6::Core)
 
+    # CF 详情页版本列表：翻页 + 多 MC 版本标签（2026-11-27）
+    # 用法：CfVersionsTest.exe <projectId> [期望最少条目数]
+    add_executable(CfVersionsTest
+        tests/test_cf_versions.cpp
+        src/core/cf_api.cpp
+        src/core/resource_fetch_engine.cpp
+        src/utils/logger.cpp
+    )
+    target_include_directories(CfVersionsTest PRIVATE src "${WEBP_ROOT}/include")
+    target_link_directories(CfVersionsTest PRIVATE "${WEBP_ROOT}/lib")
+    target_compile_definitions(CfVersionsTest PRIVATE WEBP_STATIC_LINK)
+    target_link_libraries(CfVersionsTest PRIVATE Qt6::Core Qt6::Network Qt6::Gui libwebp bcrypt)
+
     # CF 适配器自测：搜索统一模型 + 文件→版本转换 + 分类表
     add_executable(CfApiTest
         tests/test_cf_api.cpp

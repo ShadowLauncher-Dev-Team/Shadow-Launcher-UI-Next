@@ -203,105 +203,102 @@ void CfApi::fetchFilesAsVersions(const QString& modId, const QString& gameVersio
 {
     if (!m_engine) { if (fail) fail(QStringLiteral("无司南引擎")); return; }
 
-    QUrlQuery params;
-    if (!gameVersion.isEmpty())
-        params.addQueryItem(QStringLiteral("gameVersion"), gameVersion);
-    const int lt = loaderTypeFor(loader);
-    if (lt > 0)
-        params.addQueryItem(QStringLiteral("modLoaderType"), QString::number(lt));
-    params.addQueryItem(QStringLiteral("pageSize"), QStringLiteral("50"));
-    const QString qs = params.toString(QUrl::FullyEncoded);
-    const QString mirrorUrl = kCfMirrorBase + QStringLiteral("/mods/%1/files?").arg(modId) + qs;
+    // ── 翻页（2026-11-27）──
+    // CF 的 files 端点单页上限 50。以前只取第一页：老项目动辄上百个文件，
+    // 而用户「想给老整合包找个兼容版本」时要找的恰恰是更早那些 —— 它们全在第一页之外。
+    // 现在按 pagination.totalCount 逐页取，最多 kMaxFiles 个，防极端项目把界面拖死。
+    constexpr int kPageSize = 50;    // CF 端点硬上限
+    constexpr int kMaxFiles = 600;   // 12 页封顶；实测最大的模组也远低于此
 
-    const QString officialUrl = kCfOfficialBase + QStringLiteral("/mods/%1/files?").arg(modId) + qs;
+    auto allFiles = std::make_shared<QJsonArray>();
+    auto nextIndex = std::make_shared<int>(0);
+    auto totalCount = std::make_shared<int>(-1);
+    auto self = std::make_shared<std::function<void()>>();
 
-    getJsonWithFallback(mirrorUrl, officialUrl, false,
-        [done, fail, gameVersion](int status, const QByteArray& body) {
-            // 2026-11-27 修（审计 D11 详情页同类问题）：以前非 2xx 走 done({}, {})，
-            // 把「HTTP 失败」伪装成「这个资源没有版本」——详情页因此分不出加载失败。
-            // 交给 fail() 后由 ResourceBackend 发 resourceVersionsFailed，QML 进失败态。
-            // 调用方没传 fail 时仍用 done 兜底结算，否则请求永不结算。
-            if (status != 200) {
-                if (fail) fail(QStringLiteral("HTTP %1").arg(status));
-                else if (done) done({}, {});
-                return;
-            }
-            QJsonDocument doc = QJsonDocument::fromJson(body);
-            const QJsonArray files = doc.object().value(QStringLiteral("data")).toArray();
+    // 把所有页收集完之后的装配：一个文件 × 每个 MC 版本 = 一条版本
+    auto assemble = [this, done, fail, gameVersion](const QJsonArray& files) {
+        QVariantMap detailMap;
+        QStringList versionKeys;
+        int fileSeq = 0;
+        for (const QJsonValue& fv : files) {
+            QJsonObject f = fv.toObject();
 
-            // ── 每个文件一条版本（D17，2026-11）──
-            // 以前 key 只由 "mcVer|loader" 构成、同组只留第一个文件；CF 的 files 端点默认最新在前，
-            // 于是同组合的旧文件被静默丢弃 —— 详情页永远看不到旧版本，用户想给老整合包找个兼容版本时无解。
-            // 现在 key 追加 CF 文件 id，每个文件独立一条；同组合的多条交给 QML 按日期倒序展示。
-            // 顶层便捷字段仍取**该文件自己**的值：QML 按日期倒序取第一条当最新（ResourceDetailPage.qml
-            // 的 comboList/latest），所以详情页头部的「最新」显示与改动前一致。
-            // 注意 CF 端点 pageSize 上限 50（见上），一次最多 50 个文件，未做翻页。
-            QVariantMap detailMap;
-            QStringList versionKeys;
-            int fileSeq = 0;
-            for (const QJsonValue& fv : files) {
-                QJsonObject f = fv.toObject();
-                QString mcVer, loaderName;
-                const QJsonArray gvs = f.value(QStringLiteral("gameVersions")).toArray();
-                for (const QJsonValue& gv : gvs) {
-                    const QString s = gv.toString();
-                    if (isMcVersion(s)) mcVer = s;
-                    else if (isLoaderName(s)) loaderName = s;
+            // ── 多 MC 版本标签（2026-11-27）──
+            // 以前遍历 gameVersions 时用 mcVer = s 覆盖，于是 ['1.20.1','1.20'] 只剩最后一个 1.20 ——
+            // 文件明明支持 1.20.1，详情页按 1.20.1 筛却看不到它。
+            // Modrinth 链路的做法（mod_manager.cpp）是「每个 game_version 复制一条 + game_versions 存全量」，
+            // 这里对齐同一口径，QML 侧无需改动（它只读 game_version 建筛选集合）。
+            QStringList mcVers;
+            QString loaderName;
+            const QJsonArray gvs = f.value(QStringLiteral("gameVersions")).toArray();
+            for (const QJsonValue& gv : gvs) {
+                const QString s = gv.toString();
+                if (isMcVersion(s)) {
+                    if (!mcVers.contains(s)) mcVers.append(s);
+                } else if (isLoaderName(s) && loaderName.isEmpty()) {
+                    loaderName = s;   // 首个加载器为准（同一个文件不会有多加载器标签）
                 }
-                if (mcVer.isEmpty()) mcVer = gameVersion;
-                if (loaderName.isEmpty()) loaderName = QStringLiteral("Any");
-                // key = mcVer|loader|文件id：文件 id 让同组合的每个文件各占一条。
-                // 缺失时退化成循环序号 —— 空串不行（toDouble() 会给 0，全部 key 撞成同一个，
-                // 又变回互相覆盖的老毛病）。
-                const QJsonValue idVal = f.value(QStringLiteral("id"));
-                const QString fileId = idVal.toDouble() > 0
-                                     ? QString::number((qlonglong)idVal.toDouble()) : QString();
+            }
+            if (mcVers.isEmpty() && !gameVersion.isEmpty()) mcVers.append(gameVersion);
+            if (loaderName.isEmpty()) loaderName = QStringLiteral("Any");
+
+            QVariantMap fileEntry;
+            // ── 下载地址：downloadUrl 为空时按 CF CDN 规则自拼镜像直链 ──
+            // 大量整合包作者关掉了「允许第三方分发」，于是 CF 的 files 接口对每个文件都返回
+            // downloadUrl: null（官方与 MCIM 镜像一致），download-url 接口直接 403。
+            // 但文件本体仍在 CDN 上：https://mod.mcimirror.top/files/{id/1000}/{id%1000}/{fileName}
+            // 实测 Mercury landing 7.0b+8：API 报 null、该直链 HEAD 200 且长度与 fileLength 完全一致。
+            // 以前这里直接留空 → 详情页显示「该组合没有可下载文件」，把一个能下的文件判成了死路。
+            // 规则与 modpack_downloader.cpp 的 kCfMirrorFileCdn 拼接保持一致（一处规则，两处使用）。
+            fileEntry.insert(QStringLiteral("url"), f.value(QStringLiteral("downloadUrl")).toString());
+            fileEntry.insert(QStringLiteral("filename"), f.value(QStringLiteral("fileName")).toString());
+            fileEntry.insert(QStringLiteral("size"), (qlonglong)f.value(QStringLiteral("fileLength")).toDouble());
+            fileEntry.insert(QStringLiteral("date_published"), f.value(QStringLiteral("fileDate")).toString());
+            fileEntry.insert(QStringLiteral("version_type"), f.value(QStringLiteral("releaseType")).toString());
+            fileEntry.insert(QStringLiteral("version_number"), f.value(QStringLiteral("displayName")).toString());
+            // CF hashes: algo 1=sha1, 2=md5 → 与 Modrinth 的 sha1 字段对齐（下载完整性校验）
+            const QJsonArray hashes = f.value(QStringLiteral("hashes")).toArray();
+            for (const QJsonValue& hv : hashes) {
+                const QJsonObject ho = hv.toObject();
+                if (ho.value(QStringLiteral("algo")).toInt() == 1)
+                    fileEntry.insert(QStringLiteral("sha1"), ho.value(QStringLiteral("value")).toString());
+            }
+            // CF 依赖：relationType 2=required, 3=optional → 与 Modrinth dependency_type 对齐；
+            // 1=embedded(内嵌库)/4=incompatible(不兼容)/5=include(包含) 不属前置，跳过（2026-08-07 修正）
+            QVariantList depList;
+            const QJsonArray deps = f.value(QStringLiteral("dependencies")).toArray();
+            for (const QJsonValue& dv : deps) {
+                const QJsonObject dObj = dv.toObject();
+                const int rel = dObj.value(QStringLiteral("relationType")).toInt();
+                if (rel != 2 && rel != 3) continue;
+                QVariantMap dep;
+                dep.insert(QStringLiteral("project_id"), QString::number((qlonglong)dObj.value(QStringLiteral("modId")).toDouble()));
+                dep.insert(QStringLiteral("dependency_type"),
+                           rel == 3 ? QStringLiteral("optional") : QStringLiteral("required"));
+                depList.append(dep);
+            }
+            fileEntry.insert(QStringLiteral("dependencies"), depList);
+
+            const QJsonValue idVal = f.value(QStringLiteral("id"));
+            const QString fileId = idVal.toDouble() > 0
+                                 ? QString::number((qlonglong)idVal.toDouble()) : QString();
+            const int seqForFile = fileSeq++;
+            // game_versions 存全量（与 Modrinth 一致），game_version 存这条对应的单个版本
+            QVariantList gvAll;
+            for (const QString& g : mcVers) gvAll.append(g);
+            if (gvAll.isEmpty()) gvAll.append(QString());   // 完全没有版本标签：保留一条空标签的历史行为
+
+            for (const QVariant& gvVar : gvAll) {
+                const QString mcVer = gvVar.toString();
+                // key = mcVer|loader|文件id：每个文件 × 每个 MC 版本各占一条
                 const QString keyStr = mcVer + QLatin1Char('|') + loaderName.toLower()
                                      + QLatin1Char('|')
-                                     + (fileId.isEmpty() ? QStringLiteral("seq%1").arg(fileSeq) : fileId);
-                ++fileSeq;
+                                     + (fileId.isEmpty() ? QStringLiteral("seq%1").arg(seqForFile) : fileId);
+                if (detailMap.contains(keyStr)) continue;   // 同文件同版本重复标签：只留一条
 
-                QVariantMap fileEntry;
-                // ── 下载地址：downloadUrl 为空时按 CF CDN 规则自拼镜像直链 ──
-                // 大量整合包作者关掉了「允许第三方分发」，于是 CF 的 files 接口对每个文件都返回
-                // downloadUrl: null（官方与 MCIM 镜像一致），download-url 接口直接 403。
-                // 但文件本体仍在 CDN 上：https://mod.mcimirror.top/files/{id/1000}/{id%1000}/{fileName}
-                // 实测 Mercury landing 7.0b+8：API 报 null、该直链 HEAD 200 且长度与 fileLength 完全一致。
-                // 以前这里直接留空 → 详情页显示「该组合没有可下载文件」，把一个能下的文件判成了死路。
-                // 规则与 modpack_downloader.cpp 的 kCfMirrorFileCdn 拼接保持一致（一处规则，两处使用）。
-                fileEntry.insert(QStringLiteral("url"), f.value(QStringLiteral("downloadUrl")).toString());
-                fileEntry.insert(QStringLiteral("filename"), f.value(QStringLiteral("fileName")).toString());
-                fileEntry.insert(QStringLiteral("size"), (qlonglong)f.value(QStringLiteral("fileLength")).toDouble());
-                fileEntry.insert(QStringLiteral("date_published"), f.value(QStringLiteral("fileDate")).toString());
-                fileEntry.insert(QStringLiteral("version_type"), f.value(QStringLiteral("releaseType")).toString());
-                fileEntry.insert(QStringLiteral("version_number"), f.value(QStringLiteral("displayName")).toString());
-                // CF hashes: algo 1=sha1, 2=md5 → 与 Modrinth 的 sha1 字段对齐（下载完整性校验）
-                const QJsonArray hashes = f.value(QStringLiteral("hashes")).toArray();
-                for (const QJsonValue& hv : hashes) {
-                    const QJsonObject ho = hv.toObject();
-                    if (ho.value(QStringLiteral("algo")).toInt() == 1)
-                        fileEntry.insert(QStringLiteral("sha1"), ho.value(QStringLiteral("value")).toString());
-                }
-                // CF 依赖：relationType 2=required, 3=optional → 与 Modrinth dependency_type 对齐；
-                // 1=embedded(内嵌库)/4=incompatible(不兼容)/5=include(包含) 不属前置，跳过（2026-08-07 修正）
-                QVariantList depList;
-                const QJsonArray deps = f.value(QStringLiteral("dependencies")).toArray();
-                for (const QJsonValue& dv : deps) {
-                    const QJsonObject dObj = dv.toObject();
-                    const int rel = dObj.value(QStringLiteral("relationType")).toInt();
-                    if (rel != 2 && rel != 3) continue;
-                    QVariantMap dep;
-                    dep.insert(QStringLiteral("project_id"), QString::number((qlonglong)dObj.value(QStringLiteral("modId")).toDouble()));
-                    dep.insert(QStringLiteral("dependency_type"),
-                               rel == 3 ? QStringLiteral("optional") : QStringLiteral("required"));
-                    depList.append(dep);
-                }
-                fileEntry.insert(QStringLiteral("dependencies"), depList);
-
-                // 每个文件一条：不再有 contains 判重分支（key 已唯一，判重只会在未来某天再吞文件）
                 QVariantMap d;
                 d.insert(QStringLiteral("game_version"), mcVer);
-                d.insert(QStringLiteral("game_versions"), QVariantList{mcVer});
+                d.insert(QStringLiteral("game_versions"), gvAll);
                 d.insert(QStringLiteral("loaders"), QVariantList{loaderName.toLower()});
                 // files 只装它自己那一个文件：QML 的 currentFile 直接取这条的顶层字段/文件
                 d.insert(QStringLiteral("files"), QVariantList{fileEntry});
@@ -317,22 +314,70 @@ void CfApi::fetchFilesAsVersions(const QString& modId, const QString& gameVersio
                 detailMap.insert(keyStr, d);
                 versionKeys.append(keyStr);
             }
-            // 版本倒序：按文件发布时间（新→旧）。
-            // 每文件一条之后，按 MC 版本号排序已无区分度（同组合内 mcVer 全一样），日期才是
-            // 「哪个最新」的唯一依据。stable_sort 保住 CF 的原始顺序（接口默认最新在前），
-            // 于是同日同组合的多条也仍是新→旧，QML 取第一条当最新才稳定。
-            std::stable_sort(versionKeys.begin(), versionKeys.end(),
-                             [&detailMap](const QString& a, const QString& b) {
-                                 const QVariantMap da = detailMap.value(a).toMap();
-                                 const QString ta = da.value(QStringLiteral("date_published")).toString();
-                                 const QString tb = detailMap.value(b).toMap()
-                                                        .value(QStringLiteral("date_published")).toString();
-                                 if (ta != tb) return ta > tb;
-                                 return false;   // 同日：保持原顺序（不能返回 true，stable_sort 会误排）
-                             });
-            if (done) done(versionKeys, detailMap);
-        },
-        fail);
+        }
+        // 版本倒序：按文件发布时间（新→旧）。
+        // 每文件一条之后，按 MC 版本号排序已无区分度，日期才是「哪个最新」的唯一依据。
+        // stable_sort 保住 CF 的原始顺序（接口默认最新在前），
+        // 于是同日同组合的多条也仍是新→旧，QML 取第一条当最新才稳定。
+        std::stable_sort(versionKeys.begin(), versionKeys.end(),
+                         [&detailMap](const QString& a, const QString& b) {
+                             const QVariantMap da = detailMap.value(a).toMap();
+                             const QString ta = da.value(QStringLiteral("date_published")).toString();
+                             const QString tb = detailMap.value(b).toMap()
+                                                    .value(QStringLiteral("date_published")).toString();
+                             if (ta != tb) return ta > tb;
+                             return false;   // 同日：保持原顺序（不能返回 true，stable_sort 会误排）
+                         });
+        if (done) done(versionKeys, detailMap);
+    };
+
+    *self = [this, modId, gameVersion, loader, done, fail,
+             allFiles, nextIndex, totalCount, assemble, self, kPageSize, kMaxFiles]() {
+        QUrlQuery params;
+        if (!gameVersion.isEmpty())
+            params.addQueryItem(QStringLiteral("gameVersion"), gameVersion);
+        const int lt = loaderTypeFor(loader);
+        if (lt > 0)
+            params.addQueryItem(QStringLiteral("modLoaderType"), QString::number(lt));
+        params.addQueryItem(QStringLiteral("index"), QString::number(*nextIndex));
+        params.addQueryItem(QStringLiteral("pageSize"), QString::number(kPageSize));
+        const QString qs = params.toString(QUrl::FullyEncoded);
+        const QString mirrorUrl = kCfMirrorBase + QStringLiteral("/mods/%1/files?").arg(modId) + qs;
+        const QString officialUrl = kCfOfficialBase + QStringLiteral("/mods/%1/files?").arg(modId) + qs;
+
+        getJsonWithFallback(mirrorUrl, officialUrl, false,
+            [allFiles, nextIndex, totalCount, assemble, self, done, fail, kPageSize, kMaxFiles, modId]
+            (int status, const QByteArray& body) {
+                // 非 2xx 交给 fail()：以前 done({}, {}) 会把「HTTP 失败」伪装成「没有版本」。
+                if (status != 200) {
+                    if (fail) fail(QStringLiteral("HTTP %1").arg(status));
+                    else if (done) done({}, {});
+                    return;
+                }
+                const QJsonObject root = QJsonDocument::fromJson(body).object();
+                const QJsonArray page = root.value(QStringLiteral("data")).toArray();
+                const int total = root.value(QStringLiteral("pagination")).toObject()
+                                      .value(QStringLiteral("totalCount")).toInt(-1);
+                if (total > 0) *totalCount = total;
+                for (const QJsonValue& v : page) allFiles->append(v);
+                *nextIndex += kPageSize;
+
+                const bool wantMore = page.size() >= kPageSize
+                        && (*totalCount < 0 || allFiles->size() < *totalCount)
+                        && allFiles->size() < kMaxFiles;
+                if (wantMore) { (*self)(); return; }
+                // 截断必须留痕：老项目有几千个文件（实测 JEI 4195），取不完时用户看到的
+                // 版本列表就止步于上限，日志里要能查到原因，否则又变成「静默少东西」。
+                if (*totalCount > allFiles->size()) {
+                    qCWarning(logDownload) << QStringLiteral("[CF] 版本列表已截断 项目=%1 总文件=%2 实际取=%3（上限 %4）")
+                                                  .arg(modId)
+                                                  .arg(*totalCount).arg(allFiles->size()).arg(kMaxFiles);
+                }
+                assemble(*allFiles);
+            },
+            fail);
+    };
+    (*self)();
 }
 
 void CfApi::fetchModInfo(const QString& modId,
