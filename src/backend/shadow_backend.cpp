@@ -862,6 +862,8 @@ ShadowBackend::ShadowBackend(QObject* parent)
             this, &ShadowBackend::resourcepackVersionsPartial);
     connect(m_resource, &ResourceBackend::resourceVersionsFailed,
             this, &ShadowBackend::resourceVersionsFailed);
+    connect(m_resource, &ResourceBackend::cfVersionFacetsReady,
+            this, &ShadowBackend::cfVersionFacetsReady);
     connect(m_resource, &ResourceBackend::resourcepackVersionsProgress,
             this, &ShadowBackend::resourcepackVersionsProgress);
     connect(m_resource, &ResourceBackend::modVersionsLoaded,
@@ -3624,6 +3626,10 @@ void ShadowBackend::fetchShaderVersions(const QStringList& slugs) {
 // CurseForge 详情页版本转发（复用 modVersionsPartial 等信号）
 void ShadowBackend::fetchModVersionsCf(const QString& modId, const QString& gameVersion, const QString& loader) {
     m_resource->fetchModVersionsCf(modId, gameVersion, loader);
+}
+
+void ShadowBackend::fetchCfVersionFacets(const QString& modId) {
+    m_resource->fetchCfVersionFacets(modId);
 }
 
 void ShadowBackend::fetchShaderVersionsCf(const QString& modId, const QString& gameVersion, const QString& loader) {

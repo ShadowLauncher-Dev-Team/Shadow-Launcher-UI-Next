@@ -30,6 +30,8 @@ int main(int argc, char** argv)
     QCoreApplication app(argc, argv);
     const QString projectId = argc > 1 ? QString::fromLocal8Bit(argv[1]) : QStringLiteral("328085");
     const int minExpect = argc > 2 ? QString::fromLocal8Bit(argv[2]).toInt() : 0;
+    // 可选：按某个 MC 版本过滤（验证「选中版本后按需补拉」这条路径）
+    const QString onlyGame = argc > 3 ? QString::fromLocal8Bit(argv[3]) : QString();
 
     // 与 tests/test_cf_api.cpp 同一构造方式：引擎需要缓存/缩略图目录
     ResourceFetchEngine engine(QDir::tempPath() + "/sl_cfv_" + QString::number(QCoreApplication::applicationPid()));
@@ -41,7 +43,7 @@ int main(int argc, char** argv)
     QStringList keys;
     QVariantMap details;
 
-    api.fetchFilesAsVersions(projectId, {}, {},
+    api.fetchFilesAsVersions(projectId, onlyGame, {},
         [&](const QStringList& k, const QVariantMap& d) {
             keys = k; details = d; finished = true;
         },
@@ -94,6 +96,29 @@ int main(int argc, char** argv)
         check(keys.size() >= minExpect, QStringLiteral("条目数 %1 >= 期望 %2（翻页生效）").arg(keys.size()).arg(minExpect));
     check(keys.size() > 50 || minExpect > 0, QStringLiteral("条目数超过单页 50"));
     check(multi > 0, QStringLiteral("存在一个文件对应多个 MC 版本的条目"));
+
+    // ── facets：版本下拉框的数据源（latestFilesIndexes）──
+    // 关键点：即使文件数远超抓取上限，这里也必须列出**全部**支持的 MC 版本，
+    // 否则用户在选择框里根本看不到老版本（JEI 4195 个文件时的 1.16.5 就是这种）。
+    bool facetsDone = false;
+    QStringList facetGv;
+    api.fetchModInfo(projectId,
+        [&](const QVariantMap& info) {
+            facetGv = info.value(QStringLiteral("game_versions")).toStringList();
+            facetsDone = true;
+        },
+        [&](const QString&) { facetsDone = true; });
+
+    QElapsedTimer t2; t2.start();
+    while (!facetsDone && t2.elapsed() < 30000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+        QThread::msleep(50);
+    }
+    facetGv.sort();
+    std::printf("  facets 版本数: %d -> %s\n", facetGv.size(), qPrintable(facetGv.join(QStringLiteral(", "))));
+    check(facetGv.size() > 0, QStringLiteral("facets 返回了版本清单"));
+    check(facetGv.contains(QStringLiteral("1.16.5")) || facetGv.contains(QStringLiteral("1.12.2")),
+          QStringLiteral("facets 含早期 MC 版本（下拉框能选到老版本）"));
 
     std::printf("\n=== %s ===\n", fail == 0 ? "PASS" : "FAIL");
     return fail == 0 ? 0 : 1;

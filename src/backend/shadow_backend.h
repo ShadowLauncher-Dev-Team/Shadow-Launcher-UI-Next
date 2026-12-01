@@ -571,6 +571,7 @@ public:
     Q_INVOKABLE void fetchShaderVersions(const QStringList& slugs);
     // CurseForge 详情页版本（复用 modVersionsPartial 等信号）
     Q_INVOKABLE void fetchModVersionsCf(const QString& modId, const QString& gameVersion = {}, const QString& loader = {});
+    Q_INVOKABLE void fetchCfVersionFacets(const QString& modId);
     Q_INVOKABLE void fetchShaderVersionsCf(const QString& modId, const QString& gameVersion = {}, const QString& loader = {});
     Q_INVOKABLE void fetchResourcepackVersionsCf(const QString& modId, const QString& gameVersion = {}, const QString& loader = {});
     /// 汉化反查：英文名 → 中文名（依赖卡用），转发 resource 层
@@ -837,6 +838,8 @@ signals:
     void resourcepackVersionsPartial(const QString& slug, const QStringList& versions, const QVariantMap& details);
     /// 详情页版本列表拉取失败（转发自 ResourceBackend，QML 按 slug 匹配当前页）
     void resourceVersionsFailed(const QString& slug, const QString& error);
+    void cfVersionFacetsReady(const QString& modId, const QStringList& gameVersions,
+                              const QStringList& loaders);
     void resourcepackVersionsProgress(int done, int total);
 
     void modVersionsLoaded(const QVariantMap& slugToVersions);

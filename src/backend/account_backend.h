@@ -55,6 +55,16 @@ class AccountBackend : public QObject {
     // 只有当前账号有真实皮肤/令牌，其余条目只存"身份"，切换时才装载。
     Q_PROPERTY(QVariantList accounts READ accounts NOTIFY accountsChanged)
     Q_PROPERTY(int currentAccount READ currentAccount NOTIFY accountsChanged)
+    /// 账号数量上限（2026-11-27）：唯一真源在这里，QML 直接读。
+    /// 以前 C++（kMaxAccounts）与 QML（AccountPage.accountLimit）各存一份 20，
+    /// 注释里互指但没有任何机制保证一致 —— 改一处忘另一处就会出现
+    /// 「界面允许点但后端拒绝」或「后端允许但界面永远不放行」。
+    Q_PROPERTY(int accountLimit READ accountLimit CONSTANT)
+
+public:
+    // 账号数量上限：QML 通过 accountLimit 读，C++ 内部直接用这个常量。
+    // 只此一处，别再在别处写第二份 20。
+    static constexpr int kMaxAccounts = 20;
     Q_PROPERTY(bool microsoftLoginBusy READ isMicrosoftLoginBusy NOTIFY microsoftLoginBusyChanged)
     Q_PROPERTY(bool embeddedLoginEnabled READ embeddedLoginEnabled WRITE setEmbeddedLoginEnabled NOTIFY embeddedLoginChanged)
 
@@ -96,6 +106,7 @@ public:
 
     // ── 多账号 ──
     QVariantList accounts() const;
+    int accountLimit() const { return kMaxAccounts; }
     int currentAccount() const { return m_currentAccount; }
     /// 切到列表第 index 个账号（会清理当前身份再装载；外置模式只清本地态，
     /// 真正的外置会话由 ShadowBackend 交给 YggdrasilBackend 恢复）
