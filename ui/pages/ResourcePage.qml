@@ -731,16 +731,29 @@ Item {
             font.pixelSize: 11
         }
         SIcon {
+            id: ddChevron
             anchors.right: parent.right; anchors.rightMargin: 9
             anchors.verticalCenter: parent.verticalCenter
             name: "chevron-down"; size: 10; color: Theme.fg3
+            // 展开时箭头翻转：用户能一眼看出「再点一下就收起」
+            rotation: ddPop.opened ? 180 : 0
+            Behavior on rotation { NumberAnimation { duration: Theme.durBase; easing.type: Theme.easeStandard } }
         }
         MouseArea {
             id: ddHover
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            onClicked: ddPop.open()
+            // 必须在 press 阶段记下「点之前是不是开着」：
+            // Popup 的 CloseOnPressOutside 在 press 时就把弹层关了，等 onClicked 再读
+            // ddPop.opened 永远是 false —— 于是又 open 一次，表现就是「点几次都收不起来、
+            // 每次点击反而重新弹出」（2026-12-01 修）。SSelect 里同样有这段说明。
+            property bool wasOpen: false
+            onPressed: wasOpen = ddPop.opened
+            onClicked: {
+                if (wasOpen) ddPop.close()
+                else ddPop.open()
+            }
         }
 
         Popup {
@@ -752,6 +765,21 @@ Item {
             height: Math.min(260, dd.options.length * 32 + 8)
             padding: 4
             closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+            // 打开/收起做过渡（原来硬切出现，没有任何动画）。
+            // 与 SSelect、版本页 gamePopup 同一套节奏：进入用 durFast + easeEnter（快起慢收），
+            // 位移从紧贴触发器下方开始，淡入同时落下 6px；收起只淡出，不做位移（收得快才利落）。
+            enter: Transition {
+                ParallelAnimation {
+                    // 只动 contentItem，不动 ddPop 自身：popup 的 y 是声明式绑定
+                    // （y: dd.height + 6），NumberAnimation 直接写它会永久打断绑定，
+                    // 之后窗口尺寸/布局变化时弹层位置就不再跟随。
+                    NumberAnimation { target: ddPop.contentItem; property: "opacity"; from: 0; to: 1; duration: Theme.durFast; easing.type: Theme.easeEnter }
+                    NumberAnimation { target: ddPop.contentItem; property: "y"; from: -6; to: 0; duration: Theme.durBase; easing.type: Theme.easeEnter }
+                }
+            }
+            exit: Transition {
+                NumberAnimation { target: ddPop.contentItem; property: "opacity"; from: 1; to: 0; duration: Theme.durFast; easing.type: Theme.easeExit }
+            }
             background: Rectangle { color: Theme.bgCard2; border.width: 1; border.color: Theme.line2; radius: Theme.rSm }
             contentItem: ListView {
                 clip: true
