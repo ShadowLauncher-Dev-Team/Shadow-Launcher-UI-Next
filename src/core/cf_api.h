@@ -63,6 +63,7 @@ public:
 
     /// 加载器 → CF modLoaderType（forge=1 fabric=4 quilt=5 neoforge=6 liteloader=3）
     static int loaderTypeFor(const QString& loader);
+    static QString loaderNameForType(int type);   // 逆映射，解析 latestFilesIndexes 用
 
     /// 分类值判断："cf:422" → CF 分类 422
     static bool isCfCategory(const QString& category);

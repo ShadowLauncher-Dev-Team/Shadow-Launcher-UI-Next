@@ -51,6 +51,12 @@ Item {
     // 版本列表拉取失败时的具体原因；空串 = 没失败。
     // 与「这个资源确实没有版本」严格分开：后者 versions 为空但这里为空串。
     property string versionsError: ""
+    // CF：后端给的「全部支持的游戏版本」（来自 latestFilesIndexes）。
+    // 下拉框用它，而不是从已下载的文件里反推 —— 否则文件数超过抓取上限时，
+    // 老版本（如 JEI 的 1.16.5）压根不会出现在下拉里，用户无从选择。
+    property var facetVersions: []
+    // 按「游戏版本」缓存已拉到的条目：切换版本时不清空，避免来回切反复请求
+    property var versionMap: ({})
     property bool showOld: false
     property var deps: []
     property var depChecked: ({})
@@ -178,6 +184,8 @@ Item {
     function loadVersions() {
         page.versions = []
         page.versionsError = ""
+        page.versionMap = ({})
+        page.facetVersions = []
         page.gameList = []
         page.loaderList = []
         page.deps = []
@@ -195,6 +203,9 @@ Item {
             return
         }
         var isCf = /^[0-9]+$/.test(slug)
+        // CF：先拿完整版本清单（1 个请求），再拉最新文件用于首屏；
+        // 用户切到别的版本时按需再拉（见 ensureGameLoaded）。
+        if (isCf && page.b.fetchCfVersionFacets) page.b.fetchCfVersionFacets(slug)
         if (page.kind === "mod") {
             if (isCf) page.b.fetchModVersionsCf(slug); else page.b.fetchModVersions([slug])
         } else if (page.kind === "modpack") {
@@ -250,11 +261,34 @@ Item {
             })
             if (gv.length > 0) gset[gv] = true
         }
-        page.versions = arr
+        // 合并进缓存（同一 id 覆盖），再整体重建。切换游戏版本时会多次进来，
+        // 若直接覆盖 page.versions，用户切回上一个版本就得重新请求。
+        var merged = {}
+        for (var mk in page.versionMap) merged[mk] = page.versionMap[mk]
+        for (var ai = 0; ai < arr.length; ++ai) merged[arr[ai].id] = arr[ai]
+        page.versionMap = merged
+        var all = []
+        for (var bk in merged) all.push(merged[bk])
+        page.versions = all
         page.loadingVersions = false
+
+        // 下拉框：以 facetVersions（后端给的完整清单）为准，再并上已抓到的版本
+        var gset2 = {}
+        for (var fi = 0; fi < page.facetVersions.length; ++fi) {
+            var fg = String(page.facetVersions[fi])
+            if (fg.length > 0) gset2[fg] = true
+        }
+        for (var g in gset) gset2[g] = true
         var gs = []
-        for (var g in gset) gs.push(g)
-        gs.sort(function(a, c) {
+        for (var g2 in gset2) gs.push(g2)
+        page.gameList = page.sortGameVersions(gs)
+        if (page.selGame.length === 0 && gs.length > 0) page.selGame = page.gameList[0]
+        page.refreshLoaders()
+    }
+
+    // 版本号倒序（纯字符串排序会把 1.9 排在 1.10 后面，所以逐段比数字）
+    function sortGameVersions(list) {
+        list.sort(function(a, c) {
             var aSnap = /[a-zA-Z]/.test(a)
             var cSnap = /[a-zA-Z]/.test(c)
             if (aSnap !== cSnap) return aSnap ? 1 : -1
@@ -265,9 +299,20 @@ Item {
             }
             return 0
         })
-        page.gameList = gs
-        if (gs.length > 0) page.selGame = gs[0]
-        page.refreshLoaders()
+        return list
+    }
+
+    // 选了某个游戏版本、但缓存里没有它的条目 → 按该版本向后端补拉。
+    // 这是「文件数超过抓取上限」的正解：每个版本的文件量都很小
+    // （JEI 1.16.5 只有 78 个），不用为了看老版本把几千个文件全下。
+    function ensureGameLoaded(gv) {
+        if (!page.isCfProject || gv.length === 0 || !page.b) return
+        for (var i = 0; i < page.versions.length; ++i) {
+            if (page.versions[i].gameVersions.indexOf(gv) >= 0) return   // 已有，不用拉
+        }
+        if (page.loadingVersions) return
+        page.loadingVersions = true
+        page.b.fetchModVersionsCf(page.slug, gv)
     }
 
     function refreshLoaders() {
@@ -328,6 +373,25 @@ Item {
         // 版本列表拉取失败（断网 / HTTP 非 2xx / 引擎未初始化）。
         // 以前后端在这种情况下发空 Partial，页面显示「没有匹配的文件」——把网络故障
         // 说成「这个资源没有版本」，用户会以为资源有问题。现在单独进失败态并可重试。
+        // 后端给出完整版本清单（1 个请求）：重建下拉框，即使文件没抓全也列得出老版本
+        function onCfVersionFacetsReady(modId, gvs, loaders) {
+            if (modId !== page.slug) return
+            page.facetVersions = gvs || []
+            var set = {}
+            for (var i = 0; i < page.gameList.length; ++i) set[page.gameList[i]] = true
+            for (var j = 0; j < page.facetVersions.length; ++j) {
+                var g = String(page.facetVersions[j])
+                if (g.length > 0) set[g] = true
+            }
+            var out = []
+            for (var k in set) out.push(k)
+            page.gameList = page.sortGameVersions(out)
+            if (page.selGame.length === 0 && out.length > 0) {
+                page.selGame = page.gameList[0]
+                page.ensureGameLoaded(page.selGame)
+            }
+            page.refreshLoaders()
+        }
         function onResourceVersionsFailed(s, err) {
             if (s !== page.slug) return
             page.versions = []
@@ -1410,7 +1474,12 @@ Item {
                 MouseArea {
                     id: gHover; anchors.fill: parent; hoverEnabled: true
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: { page.selGame = modelData; page.refreshLoaders(); gamePopup.close() }
+                    onClicked: {
+                        page.selGame = modelData
+                        page.refreshLoaders()
+                        page.ensureGameLoaded(modelData)   // 该版本还没拉到 → 按需补拉
+                        gamePopup.close()
+                    }
                 }
             }
         }

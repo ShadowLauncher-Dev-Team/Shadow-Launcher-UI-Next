@@ -2348,6 +2348,18 @@ void ResourceBackend::fetchModVersionsCf(const QString& modId, const QString& ga
         [this, modId](const QString& err) { emit resourceVersionsFailed(modId, err); });
 }
 
+void ResourceBackend::fetchCfVersionFacets(const QString& modId)
+{
+    if (!m_cfApi) { emit cfVersionFacetsReady(modId, {}, {}); return; }
+    m_cfApi->fetchModInfo(modId,
+        [this, modId](const QVariantMap& info) {
+            emit cfVersionFacetsReady(modId,
+                                      info.value(QStringLiteral("game_versions")).toStringList(),
+                                      info.value(QStringLiteral("loaders")).toStringList());
+        },
+        [this, modId](const QString&) { emit cfVersionFacetsReady(modId, {}, {}); });
+}
+
 void ResourceBackend::fetchShaderVersionsCf(const QString& modId, const QString& gameVersion, const QString& loader)
 {
     // 失败必须走 resourceVersionsFailed：以前发空 Partial，QML 分不出「加载失败」和

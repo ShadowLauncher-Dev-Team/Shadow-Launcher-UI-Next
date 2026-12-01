@@ -401,6 +401,23 @@ void CfApi::fetchModInfo(const QString& modId,
                            QString::number((qlonglong)obj.value(QStringLiteral("id")).toDouble()));
                 info.insert(QStringLiteral("icon_url"), obj.value(QStringLiteral("logo"))
                                 .toObject().value(QStringLiteral("thumbnailUrl")).toString());
+                // ── 完整版本/加载器清单（2026-11-27）──
+                // /mods/{id} 不带 gameVersions 字段，但 latestFilesIndexes 是
+                // 「每个 (游戏版本, 加载器) 组合的最新文件」索引，正好用来建完整下拉框。
+                // 详情页据此列出**所有**支持的版本，再按选中版本去拉文件 ——
+                // 这样文件数几千的项目（JEI 4195）也不会因为只取最新 N 个而漏掉老版本。
+                QStringList gvList;
+                QStringList loaderList;
+                const QJsonArray idxs = obj.value(QStringLiteral("latestFilesIndexes")).toArray();
+                for (const QJsonValue& iv : idxs) {
+                    const QJsonObject io = iv.toObject();
+                    const QString gv = io.value(QStringLiteral("gameVersion")).toString();
+                    if (!gv.isEmpty() && isMcVersion(gv) && !gvList.contains(gv)) gvList.append(gv);
+                    const QString ln = loaderNameForType(io.value(QStringLiteral("modLoader")).toInt());
+                    if (!ln.isEmpty() && !loaderList.contains(ln)) loaderList.append(ln);
+                }
+                info.insert(QStringLiteral("game_versions"), gvList);
+                info.insert(QStringLiteral("loaders"), loaderList);
             }
             if (done) done(info);
         },
@@ -507,6 +524,19 @@ int CfApi::loaderTypeFor(const QString& loader)
     if (l == QLatin1String("quilt")) return 5;
     if (l == QLatin1String("neoforge")) return 6;
     return 0;
+}
+
+// modLoader 数字 → 名字（与 loaderTypeFor 互为逆映射；CF: 1=Forge 3=LiteLoader 4=Fabric 5=Quilt 6=NeoForge）
+QString CfApi::loaderNameForType(int type)
+{
+    switch (type) {
+    case 1: return QStringLiteral("Forge");
+    case 3: return QStringLiteral("LiteLoader");
+    case 4: return QStringLiteral("Fabric");
+    case 5: return QStringLiteral("Quilt");
+    case 6: return QStringLiteral("NeoForge");
+    default: return QString();
+    }
 }
 
 bool CfApi::isCfCategory(const QString& category)

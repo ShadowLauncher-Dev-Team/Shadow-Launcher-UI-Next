@@ -32,6 +32,9 @@ public:
 
     // ── CurseForge 详情页版本（复用 modVersionsPartial 等信号，QML 零改动）──
     Q_INVOKABLE void fetchModVersionsCf(const QString& modId, const QString& gameVersion = {}, const QString& loader = {});
+    /// CF 详情页：取「该模组支持的全部游戏版本 + 加载器」（来自 latestFilesIndexes）。
+    /// 详情页用它建完整下拉框，再按选中版本按需拉文件 —— 避免为拿全版本而把几千个文件全下。
+    Q_INVOKABLE void fetchCfVersionFacets(const QString& modId);
     Q_INVOKABLE void fetchShaderVersionsCf(const QString& modId, const QString& gameVersion = {}, const QString& loader = {});
     Q_INVOKABLE void fetchResourcepackVersionsCf(const QString& modId, const QString& gameVersion = {}, const QString& loader = {});
     /// CF 分类静态表（QML 叠加下拉用）：classId 6/12/6552/4471
@@ -161,6 +164,9 @@ signals:
     /// 不区分 mod / shader / resourcepack：QML 侧只按 slug 匹配当前页，
     /// 收到就进失败态，避免「加载失败」被画成「这个资源没有版本」。
     void resourceVersionsFailed(const QString& slug, const QString& error);
+    /// CF 版本/加载器清单（详情页下拉框用；失败时两个列表都为空，页面按"无版本"处理）
+    void cfVersionFacetsReady(const QString& modId, const QStringList& gameVersions,
+                              const QStringList& loaders);
     void resourcepackDownloadFinished(const QString& slug, bool success, const QString& filePath);
     void resourcepackVersionsLoaded(const QVariantMap& slugToVersions);
     void resourcepackVersionsPartial(const QString& slug, const QStringList& versions, const QVariantMap& details);
