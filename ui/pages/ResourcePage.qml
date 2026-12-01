@@ -706,6 +706,9 @@ Item {
         property string placeholder: ""
         property string current: ""
         property var options: []
+        // 期望的展开状态（由触发器 toggle，由 popup 的 onOpened/onClosed 校正）。
+        // 不直接读 ddPop.opened 判断：press 阶段 closePolicy 可能已把它置 false。
+        property bool menuWanted: false
         signal picked(string value)
 
         readonly property string shown: {
@@ -735,8 +738,11 @@ Item {
             anchors.right: parent.right; anchors.rightMargin: 9
             anchors.verticalCenter: parent.verticalCenter
             name: "chevron-down"; size: 10; color: Theme.fg3
-            // 展开时箭头翻转：用户能一眼看出「再点一下就收起」
-            rotation: ddPop.opened ? 180 : 0
+            // 展开时箭头翻转。
+            // 用 menuWanted 而不是 ddPop.opened：opened 要等弹层真正显示后才为真，
+            // 而那时进场动画已经播了一半 —— 用户看到的是「弹层先出来、箭头才翻」，
+            // 反直觉。menuWanted 在点击那一刻就变了，箭头与动作同步。
+            rotation: dd.menuWanted ? 180 : 0
             Behavior on rotation { NumberAnimation { duration: Theme.durBase; easing.type: Theme.easeStandard } }
         }
         MouseArea {
@@ -744,15 +750,25 @@ Item {
             anchors.fill: parent
             hoverEnabled: true
             cursorShape: Qt.PointingHandCursor
-            // 必须在 press 阶段记下「点之前是不是开着」：
-            // Popup 的 CloseOnPressOutside 在 press 时就把弹层关了，等 onClicked 再读
-            // ddPop.opened 永远是 false —— 于是又 open 一次，表现就是「点几次都收不起来、
-            // 每次点击反而重新弹出」（2026-12-01 修）。SSelect 里同样有这段说明。
-            property bool wasOpen: false
-            onPressed: wasOpen = ddPop.opened
+            // ── 收不起来的老病根（2026-12-01 二次修）──
+            // 前一次用的是「onPressed 记录 wasOpen，onClicked 按它 toggle」，
+            // 但那依赖「onPressed 一定早于 Popup 的 closePolicy 处理 press」——
+            // 实测这个顺序不保证：popup 可能先被 CloseOnPressOutside 关掉，
+            // wasOpen 记成 false，onClicked 于是又 open，表现仍是「点几次都收不起来」。
+            //
+            // 现在改成不依赖任何事件顺序：
+            //   · 自己维护 dd.menuWanted 作为「我想要的状态」；
+            //   · closePolicy 换成 CloseOnPressOutsideParent —— 点击触发器（parent）不触发自动关闭，
+            //     于是这次点击只由下面的 onClicked 决定开关；
+            //   · onOpened/onClosed 同步外部引起的状态变化（点别处、Esc、选中选项）。
             onClicked: {
-                if (wasOpen) ddPop.close()
-                else ddPop.open()
+                if (dd.menuWanted || ddPop.opened) {
+                    dd.menuWanted = false
+                    ddPop.close()
+                } else {
+                    dd.menuWanted = true
+                    ddPop.open()
+                }
             }
         }
 
@@ -764,7 +780,12 @@ Item {
             width: Math.max(dd.width, 150)
             height: Math.min(260, dd.options.length * 32 + 8)
             padding: 4
-            closePolicy: Popup.CloseOnPressOutside | Popup.CloseOnEscape
+            // 用 OutsideParent 而不是 Outside：parent 是触发器 dd，
+            // 点击触发器本身**不算** outside，这样这次点击只由 onClicked 处理，
+            // 不会被 closePolicy 抢先关掉再重开（那正是「点几次都收不起来」的根因）。
+            closePolicy: Popup.CloseOnPressOutsideParent | Popup.CloseOnEscape
+            onOpened: dd.menuWanted = true
+            onClosed: dd.menuWanted = false
             // 打开/收起做过渡（原来硬切出现，没有任何动画）。
             // 与 SSelect、版本页 gamePopup 同一套节奏：进入用 durFast + easeEnter（快起慢收），
             // 位移从紧贴触发器下方开始，淡入同时落下 6px；收起只淡出，不做位移（收得快才利落）。
@@ -785,7 +806,22 @@ Item {
                 clip: true
                 model: dd.options
                 delegate: Rectangle {
-                    width: ddPop.width - 8; height: 32; radius: 4
+                    // ── 高亮与弹层要"长在一起"（2026-12-01 用户反馈：「高亮和底部的框
+                    // 看起来完全独立，没有任何配合」）──
+                    // 以前是「通栏内再缩 4px 的小方块 + 固定圆角 4」，而弹层外框是圆角 8：
+                    // 两者圆角不一致、四周还有缝，视觉上就是一块贴纸浮在框里。
+                    // 现在：高亮通栏（与 ListView 视口同宽，不留左右缝），
+                    // 首项/末项的角跟随外框圆角，中间项只保留很小的内圆角 ——
+                    // 于是整列高亮是弹层的一部分轮廓，而不是独立的方块。
+                    width: ListView.view ? ListView.view.width : (ddPop.width - 8)
+                    x: 0
+                    height: 32
+                    readonly property real _outerR: Math.max(0, Theme.rSm - ddPop.padding)
+                    radius: 3
+                    topLeftRadius: index === 0 ? _outerR : radius
+                    topRightRadius: index === 0 ? _outerR : radius
+                    bottomLeftRadius: index === (ListView.view ? ListView.view.count - 1 : 0) ? _outerR : radius
+                    bottomRightRadius: index === (ListView.view ? ListView.view.count - 1 : 0) ? _outerR : radius
                     color: (dd.current === modelData.value) ? Theme.accentSoft : (optHover.containsMouse ? Theme.accentSoft : "transparent")
                     Text {
                         anchors.left: parent.left; anchors.leftMargin: 10
@@ -807,5 +843,7 @@ Item {
                 }
             }
         }
+
+
     }
 }
