@@ -1923,12 +1923,14 @@ void ResourceBackend::onPackSourceDone(int gen)
 
     // ── 统一字符串化（防 QML 预编译模式下 QVariantList → QQmlListModel）──
     // ListModel role 若为数组，delegate 赋给 QString 属性报
-    // "Unable to assign QQmlListModel to QString"。versions/loadersList 统一 join 成字符串。
+    // "Unable to assign QQmlListModel to QString"。
+    // ⚠ 只处理 versions：loadersList 以前也被 join 了，而资源页的筛选下拉会遍历它
+    // 生成选项 —— 字符串被按字符遍历，于是下拉里出现 ","、"F"、"N" 这种垃圾项
+    // （2026-12-01 修）。loadersList 保持列表，QML 侧按数组或逗号串都能正确处理。
     for (auto& v : m_packPool) {
         QVariantMap m = v.toMap();
         bool changed = false;
-        const QStringList keys = { QStringLiteral("versions"),
-                                   QStringLiteral("loadersList") };
+        const QStringList keys = { QStringLiteral("versions") };
         for (const QString& key : keys) {
             const QVariant val = m.value(key);
             // QStringList 的 userType 是 QMetaType::QStringList（≠ QVariantList）
@@ -2250,8 +2252,7 @@ void ResourceBackend::onDpSourceDone(int gen)
     for (auto& v : m_dpPool) {
         QVariantMap m = v.toMap();
         bool changed = false;
-        const QStringList keys = { QStringLiteral("versions"),
-                                   QStringLiteral("loadersList") };
+        const QStringList keys = { QStringLiteral("versions") };   // loadersList 不 join，理由同上
         for (const QString& key : keys) {
             const QVariant val = m.value(key);
             if (val.userType() == QMetaType::QVariantList || val.userType() == QMetaType::QStringList) {

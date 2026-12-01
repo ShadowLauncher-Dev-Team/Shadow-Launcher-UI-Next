@@ -493,8 +493,11 @@ QVariantMap CfApi::toUnified(const QJsonObject& mod)
     vers.removeDuplicates();
     loaders.removeDuplicates();
     m.insert(QStringLiteral("versions"), vers.join(QLatin1Char(',')));
-    m.insert(QStringLiteral("loader"), loaders.join(QLatin1Char(',')));
-    m.insert(QStringLiteral("loadersList"), loaders);
+    // loader 必须是**单个**加载器（与 Modrinth 链路一致）：以前这里 join 成
+    // "Fabric,Forge,NeoForge"，资源页的筛选下拉把它当选项直接显示出来，
+    // 于是下拉里全是 "Fabric,Forge,NeoFo..." 这种整串组合（2026-12-01 修）。
+    m.insert(QStringLiteral("loader"), loaders.isEmpty() ? QString() : loaders.first().toLower());
+    m.insert(QStringLiteral("loadersList"), loaders);   // 全量仍由 loadersList 提供
     m.insert(QStringLiteral("clientSide"), QString());
     m.insert(QStringLiteral("source"), QStringLiteral("CurseForge"));
     return m;
