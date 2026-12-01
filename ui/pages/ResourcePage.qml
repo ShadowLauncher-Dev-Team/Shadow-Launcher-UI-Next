@@ -711,6 +711,7 @@ Item {
         property bool menuWanted: false
         signal picked(string value)
 
+
         readonly property string shown: {
             for (var i = 0; i < options.length; ++i)
                 if (options[i].value === current) return options[i].label
@@ -778,8 +779,15 @@ Item {
             x: 0
             y: dd.height + 6
             width: Math.max(dd.width, 150)
-            height: Math.min(260, dd.options.length * 32 + 8)
-            padding: 4
+            height: Math.min(260, dd.options.length * 32)
+            // padding 归零：这是「高亮看起来和弹层完全独立」的真正原因 ——
+            // 之前 padding:4 让高亮四周始终有 4px 缝，无论怎么调圆角都像「框里套了一个块」。
+            // 归零后高亮直接通栏到外框内侧，首/末项的角与外框圆角对齐，视觉上才是同一个面。
+            // delegate 自己的左内边距（14）负责文字不贴边，不靠 popup 的 padding。
+            padding: 0
+            // 用 Item 型：下拉本来就在窗口内部，不需要超出窗口的独立顶层窗口。
+            // 独立窗口在最小化时打不开、也无法被 grabWindow() 截到 —— 顺带让这个问题可验收。
+            popupType: Popup.Item
             // 用 OutsideParent 而不是 Outside：parent 是触发器 dd，
             // 点击触发器本身**不算** outside，这样这次点击只由 onClicked 处理，
             // 不会被 closePolicy 抢先关掉再重开（那正是「点几次都收不起来」的根因）。
@@ -813,19 +821,31 @@ Item {
                     // 现在：高亮通栏（与 ListView 视口同宽，不留左右缝），
                     // 首项/末项的角跟随外框圆角，中间项只保留很小的内圆角 ——
                     // 于是整列高亮是弹层的一部分轮廓，而不是独立的方块。
-                    width: ListView.view ? ListView.view.width : (ddPop.width - 8)
+                    // 通栏到边（popup padding 已归零，视口宽度就是弹层内宽）
+                    width: ListView.view ? ListView.view.width : ddPop.width
                     x: 0
                     height: 32
-                    readonly property real _outerR: Math.max(0, Theme.rSm - ddPop.padding)
-                    radius: 3
-                    topLeftRadius: index === 0 ? _outerR : radius
-                    topRightRadius: index === 0 ? _outerR : radius
-                    bottomLeftRadius: index === (ListView.view ? ListView.view.count - 1 : 0) ? _outerR : radius
-                    bottomRightRadius: index === (ListView.view ? ListView.view.count - 1 : 0) ? _outerR : radius
-                    color: (dd.current === modelData.value) ? Theme.accentSoft : (optHover.containsMouse ? Theme.accentSoft : "transparent")
+                    // 首/末项圆角 = 外框圆角（Theme.rSm=8），与外框同心同值：
+                    // 这样第一项的高亮上边缘与弹层上圆角完全重合，看不出第二层轮廓。
+                    // 中间项不设圆角（0），整列看起来是一个连通的色带。
+                    readonly property bool _isFirst: index === 0
+                    readonly property bool _isLast: ListView.view && index === ListView.view.count - 1
+                    radius: 0
+                    topLeftRadius: _isFirst ? Theme.rSm : 0
+                    topRightRadius: _isFirst ? Theme.rSm : 0
+                    bottomLeftRadius: _isLast ? Theme.rSm : 0
+                    bottomRightRadius: _isLast ? Theme.rSm : 0
+                    // 选中与悬停必须分色，否则鼠标扫过时看不出「哪个是当前值、哪个只是划过」：
+                    // 选中 = accentSoft（实心）；悬停 = 更淡的一层。
+                    color: (dd.current === modelData.value)
+                           ? Theme.accentSoft
+                           : (optHover.containsMouse ? Theme.bgHover : "transparent")
+                    // hover 硬切也是这次要修的：鼠标扫过时颜色要有过渡，不能瞬间跳
+                    Behavior on color { ColorAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard } }
                     Text {
-                        anchors.left: parent.left; anchors.leftMargin: 10
-                        anchors.right: parent.right; anchors.rightMargin: 8
+                        // 左边距 14 = 原来 10 + padding 4，padding 归零后保持同样的视觉缩进
+                        anchors.left: parent.left; anchors.leftMargin: 14
+                        anchors.right: parent.right; anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
                         text: modelData.label
                         color: dd.current === modelData.value ? Theme.fg : Theme.fg2
