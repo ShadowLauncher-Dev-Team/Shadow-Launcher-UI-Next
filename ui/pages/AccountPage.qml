@@ -166,7 +166,9 @@ Item {
     readonly property bool ygLoginPending: (yg && yg.loginPending === true)
     // 账号列表上限，与后端 AccountBackend 的 kMaxAccounts（account_backend.cpp:42）一致：
     // 后端是权威判定，这里只负责在「点添加 / 提交登录」之前先把话说清楚。
-    readonly property int accountLimit: 20
+    // 账号上限的唯一真源在后端（AccountBackend::accountLimit ← kMaxAccounts）。
+    // 以前这里也写死了一份 20，改一处忘另一处就会出现「界面允许点但后端拒绝」。
+    readonly property int accountLimit: (b && b.accountLimit !== undefined) ? b.accountLimit : 20
 
     // 验收钩子用：待处理的拖入路径（等 backend 就绪后再喂）
     property string pendingDrop: ""

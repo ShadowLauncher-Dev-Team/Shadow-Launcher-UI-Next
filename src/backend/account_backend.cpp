@@ -39,7 +39,7 @@ namespace ShadowLauncher {
 //   ② 行高 56px + 2px 间隔，20 条 ≈ 1160px ≈ 两屏（1080p 客户区约 700px），再多就翻不动、也认不全；
 //   ③ 每条外置账号都带令牌 + 头像快照，20 条足够覆盖「自己的几个号 + 借来的号」。
 // 只挡「新增」：已经存在的 24 条不会被裁剪（那等于替用户删数据）。
-static constexpr int kMaxAccounts = 20;
+// 上限常量已上移到 AccountBackend::kMaxAccounts（头文件里），QML 经 accountLimit 读取。
 
 // ────────────────────────────────────────────────────────────
 // Constructor
