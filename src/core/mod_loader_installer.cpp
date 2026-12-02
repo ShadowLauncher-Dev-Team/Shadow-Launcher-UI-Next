@@ -2641,6 +2641,17 @@ static int minJavaForMcInstaller(const QString& mcVersion);
 static bool hasCryptoEcModuleLocal(const QString& javaExe);
 
 QString ModLoaderInstaller::findJavaPath(int minVersion) {
+    // 0. 外部 Java（2026-12-03，多 Java）：用户手动加进「设置 → Java」的路径，
+    //    比 PATH 更符合预期 —— 用户在启动器里明确选了哪个 Java，装加载器时也该用它。
+    //    钩子返回空（没配 / 版本不够）就继续走原来的探测链，行为不变。
+    if (m_javaFinder) {
+        const QString hired = m_javaFinder(minVersion);
+        if (!hired.isEmpty() && QFileInfo::exists(hired)) {
+            qCInfo(logLoader) << QStringLiteral("[安装] 使用用户在设置中指定的 Java: %1").arg(hired);
+            return hired;
+        }
+    }
+
     // 1. Try PATH
     QProcess proc;
     if (proc.start(QStringLiteral("java"), {QStringLiteral("-version")});

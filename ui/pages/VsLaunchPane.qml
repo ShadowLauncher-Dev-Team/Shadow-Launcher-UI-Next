@@ -166,10 +166,14 @@ Item {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
                         text: {
-                            var ver = pane.javaVer.length > 0 ? pane.javaVer : qsTr("未检测到")
-                            return pane.javaMajor > 0 ? qsTr("%1（Java %2）").arg(ver).arg(pane.javaMajor) : ver
+                            // javaVer 为空 = 自动选择（不是「没装 Java」）：多 Java 之后这是常态，
+                            // 标成 warn 会让人误以为环境坏了（2026-12-03）。
+                            if (pane.javaVer.length === 0) return qsTr("自动选择（启动时按版本匹配）")
+                            return pane.javaMajor > 0
+                                   ? qsTr("%1（Java %2）").arg(pane.javaVer).arg(pane.javaMajor)
+                                   : pane.javaVer
                         }
-                        color: pane.javaVer.length > 0 ? Theme.fg : Theme.warn
+                        color: pane.javaVer.length > 0 ? Theme.fg : Theme.fg2
                         font.family: Theme.fontFamily
                         font.pixelSize: 12
                     }

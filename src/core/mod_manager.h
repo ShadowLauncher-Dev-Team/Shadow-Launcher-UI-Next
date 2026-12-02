@@ -155,9 +155,24 @@ public:
 
     /// 2026-08-15：单版本前置依赖（悬停 tooltip）——/version/{id} → dependencies →
     /// 批量 /projects(名字) + /versions(版本号) → versionDependenciesResolved
-    void fetchVersionDependencies(const QString& slug, const QString& versionId);
+    ///
+    /// 2026-12-03：新增两个**可选**参数（默认空，既有调用点 / QML 不用改）。
+    /// targetGameVersion + targetLoader = 用户当前选中的实例组合。给了就把「缺 version_id
+    /// 的前置该取哪个文件」钉在这个具体组合上；不给则退回父版本自己声明的
+    /// game_versions/loaders（OR 语义，可能只覆盖父版本跨度里的一部分 MC 版本）。
+    void fetchVersionDependencies(const QString& slug, const QString& versionId,
+                                  const QString& targetGameVersion = {},
+                                  const QString& targetLoader = {});
     /// 按 versionId 取该版本的主文件（url/filename/size/sha1），供「一键安装前置」使用
     void fetchVersionFile(const QString& versionId);
+
+    /// 目标文件落盘前的查重（2026-12-03）。返回：
+    ///   ""          → 目录里没有同名文件，可以下
+    ///   "same"      → 已存在且内容一致（sha1 或 size 相符）→ 该跳过
+    ///   "conflict"  → 已存在但内容不同 → 也不能覆盖（覆盖=数据风险），跳过并说明
+    ///   "unverified"→ 已存在但调用方没给 size/sha1，无法判断 → 按「不覆盖」跳过并说明
+    Q_INVOKABLE QString checkModFileTarget(const QString& dirPath, const QString& filename,
+                                           qint64 expectedSize, const QString& sha1) const;
 
     // Popular mods (offline data)
     static QMap<QString, QJsonObject> getPopularMods(const QString& loader);
@@ -200,6 +215,10 @@ signals:
     void modFileDownloadProgress(int downloadId, qint64 received, qint64 total, qint64 speed);
     void modFileDownloadFinished(int downloadId, bool success, const QString& filePath, const QString& displayName);
     void modFileDownloadFailed(int downloadId, const QString& errorDetail, const QString& displayName);
+    /// 2026-12-03：目标文件已存在，按「不覆盖」跳过。reason 是给用户看的整句说明
+    /// （已存在且一致 / 已存在但内容不同 / 无法判断），必须走信号回 UI —— 静默跳过
+    /// 正是「前置莫名少一个」的病根。
+    void modFileDownloadSkipped(int downloadId, const QString& filePath, const QString& reason, const QString& displayName);
     /// 2026-08-15：用户主动取消文件下载（QML 弹"取消成功" toast + 卡片标记取消态）
     void modFileDownloadCancelled(int downloadId, const QString& displayName);
 
@@ -272,6 +291,47 @@ private:
     };
     QMap<int, ActiveModDownload> m_activeModDownloads;
     int m_nextModDownloadId = 1;
+
+    // ── 前置解析结果缓存（2026-12-03）──
+    // 病根：一次装多个 Mod 时，每个父资源都独立跑一遍 fetchVersionDependencies，
+    // 于是同一个前置（例如 Fabric API）被解析成不同版本，各自入队、各自落盘，
+    // 最后 mods 目录里躺着 2~3 个版本的同名前置。
+    // 这里按 project_id 记住「已经解析出哪个文件」，后续父资源命中就复用，
+    // 只有已有版本不满足新父资源的 game_versions/loaders 时才重新解析。
+    struct ResolvedDep {
+        QString projectId;
+        QString versionId;
+        QString versionNumber;
+        QString filename;
+        QString url;
+        qint64  size = 0;
+        QString sha1;
+        QStringList gameVersions; // 该文件真正声明支持的 MC 版本
+        QStringList loaders;
+        QString datePublished;
+    };
+    // 键 = project_id|game_versions|loaders（实例组合）。**每个实例组合各自一份 canonical**：
+    // 不同实例本来就该有不同的版本，跨实例复用会把 A 实例的版本塞进 B 实例。
+    // 同一个键写一次就不再改 —— 这样同一实例里不管先打开哪个父资源，拿到的都是同一个文件，
+    // 后打开的那次自然落成「已存在，跳过」而不是第二份 jar。
+    QMap<QString, ResolvedDep> m_resolvedDepCache;
+    static QString depCacheKey(const QString& projectId,
+                               const QStringList& gameVersions,
+                               const QStringList& loaders);
+    /// 这条已解析结果是否覆盖给定组合（game 要全覆盖，loader 命中任意一个即可）
+    static bool depSatisfies(const ResolvedDep& r,
+                             const QStringList& wantGameVersions,
+                             const QStringList& wantLoaders);
+    /// 把一次解析结果写进「本组合」的 canonical 位（已存在则不覆盖，见上面的理由）
+    void rememberResolvedDep(const ResolvedDep& r,
+                             const QStringList& wantGameVersions,
+                             const QStringList& wantLoaders);
+    /// 解析一个「缺 version_id」的前置该用哪个文件。done 在拿不到任何候选时回空 ResolvedDep。
+    /// wantGameVersions / wantLoaders 是调用方的最强约束（实例组合优先于父版本跨度）。
+    void resolveDepFileFor(const QString& projectId,
+                           const QStringList& wantGameVersions,
+                           const QStringList& wantLoaders,
+                           std::function<void(const ResolvedDep&)> done);
 };
 
 } // namespace ShadowLauncher

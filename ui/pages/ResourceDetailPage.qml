@@ -82,6 +82,12 @@ Item {
     property var pendingDeps: ({})
     // 前置拿不到下载信息时不能静默丢 —— 这里是「这次实际被跳过」的清单，提交完要报给用户。
     property var missedDeps: []
+    // 本次因「同一 project 多版本 / 同一目标文件」被去重掉多少条（2026-12-03）
+    property int droppedDups: 0
+    // 本次因「目标目录已有同名文件」被跳过多少条（2026-12-03）—— 同样要报给用户
+    property int skippedExisting: 0
+    // 已存在跳过的文件名清单（最多列 3 个，其余按数量报）
+    property var skippedNames: []
     // 入场：三段错峰浮现（选择器 → 文件卡 → 右栏），每段间隔 staggerStep。
     // 用递增段号而不是 bool：bool 在同一帧翻 true/false 会把组件打回 0，视觉上整页抖一下。
     property int revealStep: 0
@@ -112,6 +118,7 @@ Item {
     }
     function dlLine(d) {
         if (d.state === "done") return qsTr("已完成 %1").arg(d.name || "")
+        if (d.state === "skip") return qsTr("已存在，跳过 %1").arg(d.name || "")
         if (d.state === "fail") return qsTr("失败 %1").arg(d.name || "")
         var pct = d.total > 0 ? Math.round(d.received / d.total * 100) : 0
         var sp = d.speed > 0 ? (" · " + (d.speed / 1048576).toFixed(1) + " MB/s") : ""
@@ -361,7 +368,12 @@ Item {
         var v = page.currentFile
         if (!v || v.serverId.length === 0) return
         page.depsLoading = true
-        page.b.fetchVersionDependencies(page.slug, v.serverId)
+        // 把用户选中的实例组合一起传下去（2026-12-03）：后端对「缺 version_id 的前置」
+        // 要按这个具体组合挑文件。只传父版本的 game_versions 是 OR 语义，实测会挑到
+        // 只支持其中较新那个 MC 的构建（jei 19.76.1.484 -> mezz_config 只支持 1.21.1）。
+        // 两个参数都是可选的：后端旧版本不认也能跑（多余实参被忽略）。
+        if (typeof page.b.fetchVersionDependencies === "function")
+            page.b.fetchVersionDependencies(page.slug, v.serverId, page.selGame || "", page.selLoader || "")
     }
 
     Connections {
@@ -434,6 +446,18 @@ Item {
                 if (page.deps[i].dependency_type === "required") m[page.deps[i].project_id] = true
             page.depChecked = m
         }
+        // 后端落盘前查重命中的那个文件（2026-12-03）：后端已经判完并给了解释，
+        // 这里只负责记账 + 说出来，不再重复判断。
+        function onModFileDownloadSkipped(downloadId, filePath, reason, displayName) {
+            var name = displayName || (filePath ? String(filePath).split("/").pop() : "")
+            if (page.skippedNames.indexOf(name) < 0) {
+                page.skippedExisting++
+                page.skippedNames = page.skippedNames.concat([name])
+            }
+            console.info("[batch] BACKEND-SKIP " + name + " :: " + reason)
+            page.status = reason
+            if (page.toast) page.toast.show(reason, 4200, "warning")
+        }
         function onVersionFileResolved(versionId, file) {
             var m = {}
             for (var k in page.fileCache) m[k] = page.fileCache[k]
@@ -495,6 +519,8 @@ Item {
 
     function installLatest() {
         page.submitted = 0
+        page.skippedExisting = 0
+        page.skippedNames = []
         page.dialogBusy = false
         page.dlQueue = []
         page.batchMode = false
@@ -516,11 +542,81 @@ Item {
         return ver.length > 0 ? (base + "-" + ver + ".jar") : (base + ".jar")
     }
 
+// ══ 批量下载去重（2026-12-03）══
+    // 病根：一次装多个资源时，每个父资源各自解析依赖，同一个前置可能拿到不同版本
+    // （实测 1.20.1+fabric：Sodium 在 iris/indium/reeses 下分别解析出 0.5.12-beta.2 /
+    //  0.5.11 / 0.5.13 三个版本），入队又不查重，最后三份 jar 一起落盘。
+    // 这里做两道闸：
+    //   ① 同一 project_id 只保留一条（required 优先）
+    //   ② 同一目标文件（filename + size，或 sha1）只保留一条
+    // 保留顺序：required 优先 -> 同优先级保留先出现的（主文件总在第一位）。
+    function jobKey(j) {
+        // 只用来判「同一个目标文件」：文件名 + 大小。没有大小时退回文件名 + url。
+        // 不用 sha1 做主键是因为后端偶尔拿不到 sha1（CF 老文件），那样会漏判。
+        var name = String(j.filename || "").toLowerCase()
+        if (j.size && j.size > 0) return "f:" + name + "|" + j.size
+        if (j.sha1 && j.sha1.length > 0) return "h:" + String(j.sha1).toLowerCase()
+        return "u:" + name + "|" + String(j.url || "")
+    }
+
+    /** 按 project_id 去重：required 优先，同优先级保留先到的 */
+    function dedupeByProject(jobs) {
+        var byProj = {}
+        var out = []
+        for (var i = 0; i < jobs.length; ++i) {
+            var j = jobs[i]
+            var pid = j.depId || ""
+            if (pid.length === 0) { out.push(j); continue }     // 主文件没有 depId，永远保留
+            var prev = byProj[pid]
+            if (!prev) { byProj[pid] = j; out.push(j); continue }
+            // 已有同 project：只有「可选 -> 必需」才顶替，否则保留先到的
+            if (j.depType === "required" && prev.depType !== "required") {
+                var idx = out.indexOf(prev)
+                if (idx >= 0) out[idx] = j
+                byProj[pid] = j
+                console.info("[batch] DEDUPE-PROJECT " + pid + " optional->required " + j.filename)
+            } else {
+                console.info("[batch] DEDUPE-PROJECT " + pid + " 丢弃 " + j.filename
+                             + "（保留 " + prev.filename + "）")
+            }
+        }
+        return out
+    }
+
+    /** 按目标文件去重：filename+size / sha1 相同视为同一个文件 */
+    function dedupeByFile(jobs) {
+        var seen = {}
+        var out = []
+        for (var i = 0; i < jobs.length; ++i) {
+            var j = jobs[i]
+            var k = page.jobKey(j)
+            if (seen[k] === true) {
+                console.info("[batch] DEDUPE-FILE 丢弃重复目标 " + j.filename + " (" + k + ")")
+                continue
+            }
+            seen[k] = true
+            out.push(j)
+        }
+        return out
+    }
+
+    /** buildJobs 的结果过两道闸；dropped 数量进状态栏，不静默 */
+    function planFinalJobs(jobs) {
+        var before = jobs.length
+        var out = page.dedupeByFile(page.dedupeByProject(jobs))
+        page.droppedDups = before - out.length
+        if (page.droppedDups > 0) {
+            console.info("[batch] 去重 " + before + " -> " + out.length + "（丢掉 "
+                         + page.droppedDups + " 条重复前置/文件）")
+        }
+        return out
+    }
+
     function buildJobs() {
         var jobs = []
         var v = page.currentFile
         if (v && v.url.length > 0)
-            jobs.push({ versionId: "", label: v.version || "",
+            jobs.push({ versionId: "", label: v.version || "", depType: "required",
                         url: v.url, filename: v.filename || page.depFallbackName({ slug: page.slug, version_number: v.version }),
                         size: v.size || 0, sha1: v.sha1 || "" })
         for (var i = 0; i < page.deps.length; ++i) {
@@ -539,16 +635,21 @@ Item {
                 filename: (cached && cached.filename) ? cached.filename
                           : ((d.filename && d.filename.length > 0) ? d.filename : page.depFallbackName(d)),
                 depId: d.project_id || "",
+                depType: d.dependency_type || "required",
                 size: cached ? (cached.size || 0) : (d.size || 0),
                 sha1: cached ? (cached.sha1 || "") : (d.sha1 || "")
             })
         }
-        return jobs
+        // 同一 project 只留一条；同一目标文件只留一条（2026-12-03）
+        return page.planFinalJobs(jobs)
     }
 
     function installAll() {
         page.submitted = 0
         page.missedDeps = []
+        page.skippedExisting = 0
+        page.skippedNames = []
+        page.droppedDups = 0
         // 复位上一次可能残留的对话框占用与队列（强行关闭对话框时回调可能不触发）
         page.dialogBusy = false
         page.dlQueue = []
@@ -624,6 +725,26 @@ Item {
         // 批量模式：目录已经选过，直接按文件名写盘，不再逐个弹对话框
         if (page.targetDir.length > 0) {
             var path = page.targetDir + "/" + j.filename
+            // 写盘前查重（2026-12-03）：目标目录已有同名文件就不下、不覆盖。
+            // 后端 downloadModFile 也会再查一次（防非批量/别的入口漏网），
+            // 这里先查是为了能一次把「跳过 N 个」汇总进状态栏，不是逐个刷 toast。
+            var existing = (page.b && typeof page.b.checkModFileTarget === "function")
+                           ? page.b.checkModFileTarget(page.targetDir, j.filename, j.size || 0, j.sha1 || "")
+                           : ""
+            if (existing.length > 0) {
+                var why = existing === "same" ? qsTr("已存在，内容一致")
+                        : (existing === "conflict" ? qsTr("已存在同名文件但内容不同")
+                                                   : qsTr("已存在同名文件，无法核对内容"))
+                page.skippedExisting++
+                page.skippedNames = page.skippedNames.concat([j.filename])
+                console.info("[batch] SKIP-EXISTING " + j.filename + " (" + existing + ")")
+                page.status = qsTr("%1：%2，已跳过").arg(why).arg(j.filename)
+                page.dlQueue = page.dlQueue.slice(1)
+                page.pendingJob = null
+                if (page.dlQueue.length > 0) page.nextInQueue()
+                else page.finishBatch()
+                return
+            }
             var dlId = page.b.downloadModFile(j.url, path, j.filename, j.size, j.sha1)
             if (dlId > 0) { page.myIds = page.myIds.concat([dlId]); page.submitted++ }
             page.dlQueue = page.dlQueue.slice(1)
@@ -652,16 +773,56 @@ Item {
 
     function finishBatch() {
         page.batchMode = false
-        page.status = qsTr("已提交 %1 个文件").arg(page.submitted)
-        // 有跳过的前置时，状态栏必须说清楚，否则「已提交 1 个文件」会让人以为全都下了
+        // 状态栏必须把「下了几个 / 跳过几个 / 去重几条」一次说清，
+        // 否则「已提交 1 个文件」会让人以为前置全都下了（这正是用户报的病）。
+        var parts = [qsTr("已提交 %1 个文件").arg(page.submitted)]
+        if (page.skippedExisting > 0)
+            parts.push(qsTr("跳过已存在 %1 个").arg(page.skippedExisting))
+        if (page.droppedDups > 0)
+            parts.push(qsTr("合并重复项 %1 个").arg(page.droppedDups))
+        page.status = parts.join(" · ")
+        page.reportSkippedExisting()
+        // 有跳过的前置时，状态栏必须说清楚
         page.reportMissedDeps()
         if (page.submitted > 0) page.downloadsStarted()
+    }
+
+    // 「目标目录已有同名文件」的汇总提示（2026-12-03）。
+    // 逐个弹 toast 会刷屏，所以只在收尾时报一次，并列出前 3 个文件名。
+    function reportSkippedExisting() {
+        if (page.skippedExisting === 0) return
+        var names = page.skippedNames.slice(0, 3).join("、")
+        if (page.skippedNames.length > 3)
+            names += qsTr(" 等 %1 个").arg(page.skippedNames.length)
+        var msg = qsTr("%1 个文件在目标目录已存在，已跳过（未覆盖）：%2")
+                    .arg(page.skippedExisting).arg(names)
+        console.info("[batch] SKIP-EXISTING-TOTAL " + page.skippedExisting + " -> " + names)
+        page.status = msg
+        if (page.toast) page.toast.show(msg, 5200, "warning")
     }
 
     property string lastDir: ""
     // 验收用：给定时 installAll 不弹原生「选择文件夹」，直接下到这里。
     // 原生 QFileDialog 自动化点不动，Batch 下载（模组 + 前置）此前一直没法端到端回归。
     property string autoTargetDir: ""
+    onAutoTargetDirChanged: if (autoTargetDir.length > 0) autoKick.restart()
+    // --ui-auto-install（配合 --ui-batch-dl <dir>）：版本与前置解析完之后自动点一次
+    // 「下载 N 个文件」，这样「一次装多个 → 前置是否重复」可以纯命令行回归，不靠手点。
+    property bool autoKickPending: Qt.application.arguments.indexOf("--ui-auto-install") >= 0
+    Timer {
+        id: autoKick
+        interval: 2500
+        repeat: true
+        running: page.autoKickPending && page.autoTargetDir.length > 0
+        onTriggered: {
+            // 等版本列表 + 前置都解析完再点，否则点到「前置还在解析，请稍候」
+            if (page.currentFile === null || page.loadingVersions || page.depsLoading) return
+            console.info("[batch] --ui-auto-install: 自动触发 installAll，deps=" + page.deps.length)
+            page.autoKickPending = false
+            autoKick.stop()
+            page.installAll()
+        }
+    }
     function popQueue() {
         page.dialogBusy = false
         var q = page.dlQueue.slice(1)
@@ -964,7 +1125,8 @@ Item {
                             width: parent.width
                             text: page.dlLine(modelData)
                             color: modelData.state === "done" ? Theme.ok
-                                 : (modelData.state === "fail" ? Theme.dangerText : Theme.accentText)
+                                 : (modelData.state === "skip" ? Theme.warn
+                                 : (modelData.state === "fail" ? Theme.dangerText : Theme.accentText))
                             font.family: Theme.fontFamily; font.pixelSize: 10
                             elide: Text.ElideRight
                         }

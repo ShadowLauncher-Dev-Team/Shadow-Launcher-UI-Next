@@ -81,9 +81,20 @@ void boxBlurAlpha(QImage &img, int r)
 SplashWindow::SplashWindow(QWidget *parent)
     : QWidget(parent)
 {
-    // Tool + 无边框 + 置顶：不进任务栏、不抢焦点、永远盖在主窗口上面。
-    setWindowFlags(Qt::Window | Qt::FramelessWindowHint
-                   | Qt::WindowStaysOnTopHint | Qt::Tool);
+    // Tool + 无边框：不进任务栏、不抢焦点。
+    //
+    // **不要加 Qt::WindowStaysOnTopHint**（2026-12-02 影实测反馈：启动器出 Logo 时
+    // 置顶，导致它后面的其它程序点不着）。封面窗只在 QML 加载那 1.4~1.8s（最坏 8s 兜底）
+    // 存在，完全没有必要凌驾于别人的窗口之上 —— 它要盖住的只有**本程序自己的主窗口**，
+    // 而主窗口这时还没显示，交接那 30ms 里两画面本来就是同一张图，谁在上面都一样。
+    // 去掉置顶后：用户点别的程序，本程序的窗口会正常退到后面，不挡人。
+    // 再加 Qt::WindowTransparentForInput：不置顶只解决了"压在别人上面"，但封面窗还在
+    // 屏幕上占着 1100x720 —— 它盖住的那块区域里，鼠标点击会落到它身上而不是后面的程序。
+    // 这张画面纯装饰、不接受任何输入，让输入穿透过去才真正等同于"不存在"。
+    // （顶层窗口用 WindowTransparentForInput，别用 WA_TransparentForMouseEvents：
+    //  后者对顶层窗口在 Windows 上不生效。）
+    setWindowFlags(Qt::Window | Qt::FramelessWindowHint | Qt::Tool
+                   | Qt::WindowTransparentForInput);
     setAttribute(Qt::WA_ShowWithoutActivating, true);
     setAttribute(Qt::WA_DeleteOnClose, true);
     resize(kWinW, kWinH);

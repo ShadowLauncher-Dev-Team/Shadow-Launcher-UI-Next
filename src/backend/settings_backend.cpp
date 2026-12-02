@@ -156,6 +156,23 @@ void SettingsBackend::loadSettings()
     m_javaVersion = s.value(QStringLiteral("java/version"), QString()).toString();
     m_javaMajor = s.value(QStringLiteral("java/major"), 0).toInt();
     m_javaReady = (m_javaMajor > 0);
+    // 「自动选择」= 启动时按版本需求匹配（javaPath 为空）。新键 java/autoMode 只**新增**，
+    // 老配置没有这个键 → 沿用旧语义：有 java/path 就是手动选中，没有就是自动。
+    // 路径为空 ⇒ 必然是自动模式（不依赖新键；这样老配置与新配置的语义统一，
+    // 也不会留下「autoMode=false 但 javaPath 空」这种自相矛盾的组合）。
+    m_javaAutoMode = m_javaPath.isEmpty()
+            ? true
+            : s.value(QStringLiteral("java/autoMode"), false).toBool();
+    if (m_javaAutoMode) {
+        // 自动模式下路径必须是空的，否则 shadow_backend 的匹配器会优先用手动 Java，
+        // 每个版本就再也匹配不到各自需要的 Java 了。
+        m_javaPath.clear();
+        m_javaVersion.clear();
+        m_javaMajor = 0;
+        m_javaReady = false;
+    }
+    // 手动添加的外部 Java（新键 java/userPaths，JSON 数组，保持用户添加顺序）
+    loadJavaUserPaths();
 
     // 边界校验：QSettings 里的值可能来自旧版本、损坏数据或外部写入，
     // 不能假设它们经过 setter。这里统一夹一次，保证内存态永远合法
@@ -327,6 +344,9 @@ void SettingsBackend::saveSettings()
     s.setValue(QStringLiteral("java/path"), m_javaPath);
     s.setValue(QStringLiteral("java/version"), m_javaVersion);
     s.setValue(QStringLiteral("java/major"), m_javaMajor);
+    // 新增键：只加不删既有语义。老版本启动器读不到这个键 → 仍然按 java/path 判断，
+    // 不会因为升级-降级把配置读坏（自动模式下 java/path 本来就是空的）。
+    s.setValue(QStringLiteral("java/autoMode"), m_javaAutoMode);
 
     s.setValue(QStringLiteral("memory/minMB"), m_minMemoryMB);
     s.setValue(QStringLiteral("memory/maxMB"), m_maxMemoryMB);
@@ -370,8 +390,9 @@ void SettingsBackend::doAutoDetect()
     // Load persisted Java list first (avoids full re-scan on every launch)
     loadJavaList();
 
-    // Skip if we already have a valid Java from saved settings
-    if (m_javaReady && QFileInfo::exists(m_javaPath)) {
+    // 自动模式（javaPath 为空）也是「已配置」：用户明确选了「启动时按版本匹配」，
+    // 不能因为 javaPath 空就再跑一次 autoSelectJava() 把它钉成某个具体路径。
+    if (!m_javaAutoMode && m_javaReady && QFileInfo::exists(m_javaPath)) {
         emit logMessage(tr("Java 已配置: %1 (版本 %2)")
                             .arg(m_javaPath, m_javaVersion));
         // Still scan in background to refresh the list
@@ -379,7 +400,9 @@ void SettingsBackend::doAutoDetect()
         return;
     }
 
-    // No Java configured — start async scan; auto-select happens in scan completion
+    // 自动模式（或还没配过）：起异步扫描把列表填起来。
+    // ⚠ 扫描完成**不再** autoSelectJava() 钉一个具体路径 —— 那会让「自动选择」
+    // 在每次重扫后丢掉（启动时就再也不按版本需求匹配了）。列表填好即可。
     emit logMessage(tr("正在后台自动检测 Java..."));
     scanJavaInstallations();
     saveSettings();
@@ -391,19 +414,36 @@ void SettingsBackend::doAutoDetect()
 
 void SettingsBackend::setJavaPath(const QString& path)
 {
+    // QML 写入 javaPath 的既有入口（Q_PROPERTY WRITE）。仍保留单值语义：
+    // 手动指定一个 Java = 选中它，同时把它记进手动列表（否则重扫后列表里就没有这一项）。
+    if (path.isEmpty()) {
+        useAutoJava();
+        return;
+    }
     QFileInfo fi(path);
     if (!fi.isFile()) {
+        setJavaLastError(tr("路径不存在: %1").arg(path));
         emit logMessage(tr("[失败] 路径不存在: %1").arg(path));
         return;
     }
-    JavaInfo info = getJavaInfo(path);
+    QString reason;
+    JavaInfo info = getJavaInfo(path, &reason);
     if (info.major == 0) {
-        emit logMessage(tr("[失败] 无法获取 Java 版本: %1").arg(path));
+        const QString why = reason.isEmpty() ? tr("无法获取 Java 版本") : reason;
+        setJavaLastError(tr("%1: %2").arg(why, path));
+        emit logMessage(tr("[失败] %1: %2").arg(why, path));
         return;
     }
+    // 手动指定 = 退出自动模式
+    m_javaAutoMode = false;
     m_javaPath = info.path;
     m_javaVersion = info.version;
     m_javaMajor = info.major;
+    // 记进手动列表：用户明确选过的 Java 不该在下次扫描后凭空消失。
+    addJavaPathInternal(info);
+    saveJavaUserPaths();
+    rebuildJavaList();
+    m_javaLastError.clear();
 
     if (!m_javaReady) {
         m_javaReady = true;
@@ -415,6 +455,387 @@ void SettingsBackend::setJavaPath(const QString& path)
     emit logMessage(tr("[完成] Java 已设置: %1 (版本 %2)")
                         .arg(path, info.version));
     emit javaPathChanged();
+}
+
+// ============================================================
+// 多 Java：手动路径列表（新增 2026-12-03）
+// ============================================================
+//
+// 设计要点（改之前先读这段，别再把结构改回「单一路径」）：
+//   • 三个来源分开存，合并只在一个函数里做：
+//       - m_javaUserPaths  手动添加的外部 Java（QSettings 新键 java/userPaths）
+//       - m_scannedJavaList 扫描发现（QSettings 既有键 java/list/*，语义不变）
+//       - m_cachedJavaList  = 两者合并 + 去重 + 排序（**UI 下标与匹配器都只读它**）
+//   • 合并顺序固定：手动项在前（用户自己加的排前面好找），扫描项在后，各自保持原序。
+//     分成两次扫描也不能让顺序抖动，否则 QML 里 Repeater 按 index 回传会选错项。
+//   • 去重键是**bin 目录**（不是 exe 路径）：同一个 JDK 的 java.exe / javaw.exe 只算一项。
+
+QString SettingsBackend::javaPathKey(const QString& path)
+{
+    // 只在比较时用小写（Windows 路径不区分大小写）；显示仍用原始大小写。
+    return QDir::cleanPath(QFileInfo(path).absoluteFilePath()).toLower();
+}
+
+void SettingsBackend::setJavaLastError(const QString& err)
+{
+    m_javaLastError = err;
+    // QML 侧通过 lastJavaError() 读取后弹 toast；同时留一条日志给排查用。
+    // 失败绝不静默：add/remove/select 任何一个入了参就必须给出原因。
+    if (!err.isEmpty())
+        qCWarning(logJava) << QStringLiteral("[Java] %1").arg(err);
+}
+
+void SettingsBackend::loadJavaUserPaths()
+{
+    QSettings s(QCoreApplication::organizationName(),
+                QCoreApplication::applicationName());
+    m_javaUserPaths.clear();
+    // 格式：JSON 数组，每项 {path, version, major}。
+    // 为什么不直接用 QStringList 只存路径：启动时要为每条未知路径跑一次
+    // `java -version`（100~300ms，坏路径 10s 超时）才能知道主版本 —— 手动项越多启动越慢。
+    // 存版本号让启动时零进程；rebuildJavaList() 拿记录里的版本，只有版本号空的才去探测。
+    const QByteArray raw = s.value(QStringLiteral("java/userPaths")).toString().toUtf8();
+    if (raw.isEmpty()) return;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw);
+    if (!doc.isArray()) {
+        // 兼容极早期手写/半途版本可能存成纯 QStringList 的形态
+        const QStringList legacy = s.value(QStringLiteral("java/userPaths")).toStringList();
+        for (const QString& p : legacy) {
+            const QString clean = QDir::cleanPath(p.trimmed());
+            if (clean.isEmpty()) continue;
+            if (std::any_of(m_javaUserPaths.begin(), m_javaUserPaths.end(),
+                            [&](const JavaInfo& j) { return javaPathKey(j.path) == javaPathKey(clean); }))
+                continue;
+            JavaInfo info;
+            info.path = clean;
+            m_javaUserPaths.append(info);
+        }
+        return;
+    }
+    for (const QJsonValue& v : doc.array()) {
+        const QJsonObject o = v.toObject();
+        JavaInfo info;
+        info.path    = QDir::cleanPath(o.value(QStringLiteral("path")).toString().trimmed());
+        info.version = o.value(QStringLiteral("version")).toString();
+        info.major   = o.value(QStringLiteral("major")).toInt();
+        if (info.path.isEmpty()) continue;
+        // 文件暂时不在也保留记录：外接硬盘 / 网络盘拔掉后不该把用户加过的路径删掉，
+        // rebuildJavaList() 里会跳过不存在的项，文件恢复后自动回来。
+        if (std::any_of(m_javaUserPaths.begin(), m_javaUserPaths.end(),
+                        [&](const JavaInfo& j) { return javaPathKey(j.path) == javaPathKey(info.path); }))
+            continue;
+        m_javaUserPaths.append(info);
+    }
+}
+
+void SettingsBackend::saveJavaUserPaths()
+{
+    QSettings s(QCoreApplication::organizationName(),
+                QCoreApplication::applicationName());
+    QJsonArray arr;
+    for (const JavaInfo& info : m_javaUserPaths) {
+        QJsonObject o;
+        o.insert(QStringLiteral("path"), info.path);
+        o.insert(QStringLiteral("version"), info.version);
+        o.insert(QStringLiteral("major"), info.major);
+        arr.append(o);
+    }
+    s.setValue(QStringLiteral("java/userPaths"),
+               QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+}
+
+void SettingsBackend::saveJavaRemovedPaths()
+{
+    QSettings s(QCoreApplication::organizationName(),
+                QCoreApplication::applicationName());
+    // 既有键的格式不变（小写 bin 目录的 QStringList），老版本启动器照样认。
+    QStringList out;
+    out.reserve(m_javaRemovedPaths.size());
+    for (const QString& p : m_javaRemovedPaths) out.append(p);
+    s.setValue(QStringLiteral("java/removedPaths"), out);
+}
+
+void SettingsBackend::rebuildJavaList()
+{
+    QVector<JavaInfo> merged;
+    QSet<QString> seenBinDirs;
+
+    auto appendInfo = [&](const JavaInfo& info) {
+        const QString binDir = javaPathKey(QFileInfo(info.path).absolutePath());
+        if (binDir.isEmpty() || seenBinDirs.contains(binDir)) return;
+        seenBinDirs.insert(binDir);
+        merged.append(info);
+    };
+
+    // 扫描结果按 bin 目录建索引：手动记录里的版本号可能是旧的（用户原地换了个 JDK），
+    // 扫描结果永远比存档新 —— 同一目录优先用扫描到的 version/major，但保留手动项的
+    // 位置与「可删」属性。
+    QHash<QString, JavaInfo> scannedByBin;
+    for (const JavaInfo& j : m_scannedJavaList) {
+        if (!QFileInfo(j.path).isFile()) continue;
+        scannedByBin.insert(javaPathKey(QFileInfo(j.path).absolutePath()), j);
+    }
+
+    // 1) 手动项在前：按用户添加顺序；文件不在就当它暂时不可用（保留记录，跳过显示）。
+    for (const JavaInfo& saved : m_javaUserPaths) {
+        if (!QFileInfo(saved.path).isFile()) continue;
+        JavaInfo info = saved;
+        const QString binDir = javaPathKey(QFileInfo(info.path).absolutePath());
+        if (scannedByBin.contains(binDir)) {
+            const JavaInfo fresh = scannedByBin.value(binDir);
+            info.version = fresh.version;
+            info.major   = fresh.major;
+        } else if (info.major == 0) {
+            // 老数据 / 手工写的记录没有版本号：这时才探测一次（每条最多 10s 超时）。
+            info = getJavaInfo(saved.path);
+            if (info.major == 0) continue;   // 版本读不到（32 位/损坏）就不进列表
+        }
+        appendInfo(info);
+    }
+
+    // 2) 扫描项在后。手动项如果和扫描项是同一个 bin 目录，已被上面去重。
+    for (const JavaInfo& info : m_scannedJavaList) {
+        if (!QFileInfo(info.path).isFile()) continue;
+        appendInfo(info);
+    }
+
+    {
+        // worker 线程（加载器安装的 findJavaForMajorThreadSafe）会读这份快照，必须加锁替换
+        QMutexLocker locker(&m_javaListMutex);
+        m_cachedJavaList = merged;
+    }
+    m_javaCacheValid = true;
+
+    // 当前选中的 Java 若还在列表里，用法保持（但用列表里的规范路径 + 版本号，
+    // 免得「文件被替换成另一个 Java 版本」时 UI 还显示旧版本号）。
+    if (!m_javaPath.isEmpty()) {
+        const QString curKey = javaPathKey(m_javaPath);
+        for (const JavaInfo& info : m_cachedJavaList) {
+            if (javaPathKey(info.path) == curKey) {
+                m_javaPath = info.path;
+                m_javaVersion = info.version;
+                m_javaMajor = info.major;
+                m_javaReady = true;
+                break;
+            }
+        }
+    }
+}
+
+bool SettingsBackend::isManualJavaPath(const QString& path) const
+{
+    const QString key = javaPathKey(path);
+    for (const JavaInfo& j : m_javaUserPaths)
+        if (javaPathKey(j.path) == key) return true;
+    return false;
+}
+
+void SettingsBackend::addJavaPathInternal(const JavaInfo& info)
+{
+    // 同 bin 目录已在手动列表里 → 不重复加（扫描列表里有的也照加：
+    // 用户手动指定的意思是「这条别在重扫后消失」，靠扫描出来的下次可能就找不到了）
+    const QString binDir = javaPathKey(QFileInfo(info.path).absolutePath());
+    for (int i = 0; i < m_javaUserPaths.size(); ++i) {
+        if (javaPathKey(QFileInfo(m_javaUserPaths.at(i).path).absolutePath()) == binDir) {
+            // 同一目录换了 exe（java.exe ↔ javaw.exe）、路径大小写变了、或版本号刷新了
+            // → 用新这条覆盖记录（保留用户在列表里的位置）
+            m_javaUserPaths[i] = info;
+            return;
+        }
+    }
+    m_javaUserPaths.append(info);
+}
+
+bool SettingsBackend::addJavaPath(const QString& path)
+{
+    m_javaLastError.clear();
+    const QString clean = QDir::cleanPath(path.trimmed());
+    if (clean.isEmpty()) {
+        setJavaLastError(tr("没有选择 Java 可执行文件"));
+        return false;
+    }
+    QFileInfo fi(clean);
+    // 允许用户直接选 JDK 目录：自动补 bin/java.exe（文件对话框默认只挑文件，
+    // 但拖拽/粘贴目录的场景会走到这里，不能因为「不是文件」就拒绝）
+    QString exePath = clean;
+    if (fi.isDir()) {
+        const QString found = findJavaInDir(clean);
+        if (found.isEmpty()) {
+            setJavaLastError(tr("这个目录里找不到 bin/java.exe: %1").arg(clean));
+            return false;
+        }
+        exePath = found;
+        fi = QFileInfo(exePath);
+    }
+    if (!fi.isFile()) {
+        setJavaLastError(tr("不是有效的文件: %1").arg(clean));
+        return false;
+    }
+    // 复用扫描同一套判定：必须是 64 位、-version 能跑出主版本号。
+    // 刻意不走 tryAddJavaResult（它依赖本次扫描的 seenBinDirs 集合）。
+    // reason 里带的是**具体**原因（不是「不是 64 位」一句糊过去）：
+    // 32 位、安装损坏、文件根本不是 java.exe、输出解析不到，用户看到的是不同的处置办法。
+    QString reason;
+    JavaInfo info = getJavaInfo(exePath, &reason);
+    if (info.major == 0) {
+        const QString why = reason.isEmpty()
+                ? tr("无法识别 Java 版本")
+                : reason;
+        setJavaLastError(tr("%1: %2").arg(why, exePath));
+        emit logMessage(tr("[失败] %1: %2").arg(why, exePath));
+        return false;
+    }
+    // 用户重新把它加回来 = 撤销之前的「移除」标记，否则下次扫描它还是会被过滤掉。
+    {
+        const QString binDir = javaPathKey(QFileInfo(info.path).absolutePath());
+        bool cleared = false;
+        {
+            QMutexLocker locker(&m_javaListMutex);
+            cleared = m_javaRemovedPaths.remove(binDir) > 0;
+        }
+        if (cleared) {
+            saveJavaRemovedPaths();
+            // 同步把这条从扫描缓存里补回来：不然「删了又加回来」要等下一次完整扫描
+            // 才会出现在列表里，用户以为没加成功。
+            const JavaInfo restored = info;
+            bool alreadyScanned = false;
+            for (const JavaInfo& j : m_scannedJavaList) {
+                if (javaPathKey(QFileInfo(j.path).absolutePath()) == binDir) { alreadyScanned = true; break; }
+            }
+            if (!alreadyScanned) m_scannedJavaList.append(restored);
+        }
+    }
+    // 已在列表里（且是手动项）→ 视为「选中它」，不算错误，也不重复添加。
+    addJavaPathInternal(info);
+    saveJavaUserPaths();
+    rebuildJavaList();
+    // ⚠ 这里**不**写 java/list/*（那是扫描结果的专用键）。手动项存在 java/userPaths 里，
+    // rebuildJavaList() 每次都会把它并进来，重启后第一帧就在；写进扫描键会让语义混淆。
+
+    // 添加即选中：用户加进来的目的就是要用它
+    m_javaAutoMode = false;
+    m_javaPath = info.path;
+    m_javaVersion = info.version;
+    m_javaMajor = info.major;
+    m_javaReady = true;
+    saveSettings();
+
+    emit logMessage(tr("[完成] 已添加 Java %1: %2")
+                        .arg(info.major).arg(info.path));
+    emit javaPathChanged();
+    emit javaReadyChanged();
+    return true;
+}
+
+bool SettingsBackend::removeJavaPath(const QString& path)
+{
+    m_javaLastError.clear();
+    const QString key = javaPathKey(path);
+    int removed = -1;
+    for (int i = 0; i < m_javaUserPaths.size(); ++i) {
+        if (javaPathKey(m_javaUserPaths.at(i).path) == key) { removed = i; break; }
+    }
+    if (removed < 0) {
+        // 扫描发现的项删不掉：删了下次扫描还会回来，这里明确拒绝而不是假装成功。
+        setJavaLastError(tr("这条是扫描发现的 Java，不能从列表删除（只能切换）"));
+        return false;
+    }
+
+    const QString removedPath = m_javaUserPaths.takeAt(removed).path;
+    saveJavaUserPaths();
+    // 关键：把 bin 目录记进 removedPaths。
+    // 不记的话「用户删掉的这条如果同时也在扫描范围里」下一次扫描就原地复活 ——
+    // 用户会觉得删除按钮坏了（手动加的 JDK 多数恰好也在 Program Files\Java 里）。
+    {
+        QMutexLocker locker(&m_javaListMutex);
+        m_javaRemovedPaths.insert(javaPathKey(QFileInfo(removedPath).absolutePath()));
+    }
+    saveJavaRemovedPaths();
+
+    // ── 删掉的是当前正在用的那条：必须安全回落 ──
+    // 绝不能让 javaPath 指向一个已经被移出列表（甚至被用户删掉）的文件，
+    // 否则启动时匹配器看到「手动 Java 存在」就直接用它，用户却以为已经删了。
+    bool fellBack = false;
+    if (!m_javaPath.isEmpty() && javaPathKey(m_javaPath) == key) {
+        m_javaPath.clear();
+        m_javaVersion.clear();
+        m_javaMajor = 0;
+        m_javaReady = false;
+        m_javaAutoMode = true;   // 回落路线 = 自动选择（启动时按版本匹配），这是最安全的一种
+        fellBack = true;
+        emit javaReadyChanged();
+    }
+
+    rebuildJavaList();
+    saveSettings();
+
+    if (fellBack) {
+        // 回落到自动选择后**不**自动钉死某个具体 Java（见上面注释）。
+        emit logMessage(tr("[完成] 已移除 %1，当前改为自动选择 Java").arg(removedPath));
+    } else {
+        emit logMessage(tr("[完成] 已移除 %1").arg(removedPath));
+    }
+    emit javaPathChanged();
+    return true;
+}
+
+bool SettingsBackend::selectJavaByPath(const QString& path)
+{
+    m_javaLastError.clear();
+    const QString key = javaPathKey(path);
+    for (const JavaInfo& info : m_cachedJavaList) {
+        if (javaPathKey(info.path) != key) continue;
+        m_javaAutoMode = false;
+        m_javaPath = info.path;
+        m_javaVersion = info.version;
+        m_javaMajor = info.major;
+        m_javaReady = true;
+        saveSettings();
+        emit logMessage(tr("[完成] 已切换 Java %1: %2").arg(info.major).arg(info.path));
+        emit javaPathChanged();
+        emit javaReadyChanged();
+        return true;
+    }
+    setJavaLastError(tr("列表里没有这条 Java（可能文件已被删除或移动）: %1").arg(path));
+    emit logMessage(tr("[失败] 列表里没有这条 Java: %1").arg(path));
+    return false;
+}
+
+void SettingsBackend::ensureJavaPathValid()
+{
+    // 当前 javaPath 指向的文件已经不在了（用户删了 JDK / 换了机器）→ 回落到自动选择。
+    // 旧的扫描回调只判 javaReady，不判路径；javaReady==true 而文件没了的话，
+    // 匹配器里 QFileInfo::exists() 会失败走 findJavaForVersion，但 UI 上仍然显示
+    // 一个不存在的路径（影报的「列表没了但当前 Java 还挂着」）。
+    // 空路径 = 自动选择模式。首装/清空后这里把标志归一，避免「autoMode=false 但路径为空」
+    // 这种自相矛盾的状态被写进注册表。
+    if (m_javaPath.isEmpty()) {
+        if (!m_javaAutoMode) {
+            m_javaAutoMode = true;
+            saveSettings();
+        }
+        return;
+    }
+    if (QFileInfo::exists(m_javaPath)) {
+        if (m_javaAutoMode) {
+            // 自动模式下不该保留具体路径（启动时它会压过按版本匹配），清掉即可
+            m_javaPath.clear();
+            m_javaVersion.clear();
+            m_javaMajor = 0;
+            m_javaReady = false;
+            saveSettings();
+            emit javaReadyChanged();
+        }
+        return;
+    }
+    m_javaAutoMode = true;
+    m_javaPath.clear();
+    m_javaVersion.clear();
+    m_javaMajor = 0;
+    m_javaReady = false;
+    saveSettings();
+    emit logMessage(tr("[提示] 之前选择的 Java 已不存在，已改为自动选择"));
+    emit javaReadyChanged();
 }
 
 // ============================================================
@@ -452,28 +873,36 @@ QVariantList SettingsBackend::scanJavaInstallations()
                       if (aDist != bDist) return aDist < bDist;
                       return a.major > b.major;
                   });
-        // Persist scan results
+        // 扫描结果单独落盘（java/list/* 的语义保持「扫描发现的列表」，手动项另有 java/userPaths）。
+        // 写合并列表会让「扫描缓存」里混进手动项，老版本启动器读回去就分不清了。
         saveJavaList(results);
 
         QMetaObject::invokeMethod(this, [this, results]() {
-            m_cachedJavaList = results;
-            m_javaCacheValid = true;
+            m_scannedJavaList = results;
             m_javaScanning = false;
+
+            // 合并（手动项在前 + 按 bin 目录去重）→ m_cachedJavaList 是唯一列表
+            rebuildJavaList();
+            // 当前选中的文件若被删/被移走，在这里回落到自动选择
+            ensureJavaPathValid();
+            // 合并结果也存一份扫描缓存之外的状态：不写 java/list/*，避免污染扫描语义
 
             // 列表已更新：通知属性绑定刷新（javaPath/javaVersion 等）
             emit javaPathChanged();
 
-            if (!results.isEmpty()) {
-                emit logMessage(tr("找到 %1 个 Java 安装，最新: Java %2 (优先 Java 21)")
-                                    .arg(results.size())
-                                    .arg(results.first().major));
-                if (!m_javaReady || !QFileInfo::exists(m_javaPath)) {
-                    // 自动选中（内部会再 emit javaPathChanged 表示选中变化，属正常）
-                    autoSelectJava();
-                }
+            const int total = m_cachedJavaList.size();
+            if (total > 0) {
+                emit logMessage(tr("找到 %1 个 Java 安装（含手动添加），最新: Java %2")
+                                    .arg(total)
+                                    .arg(m_cachedJavaList.first().major));
             } else {
                 emit logMessage(tr("[警告] 未在系统中找到 Java 安装"));
             }
+
+            // ⚠ 不在扫描结束时 autoSelectJava()：
+            // 旧逻辑在这里把列表第一项当成当前 Java 钉死，于是「自动选择」路线
+            // （javaPath 为空 → 启动时按版本匹配）在每次重扫后都会丢。
+            // 现在只有「手动模式下当前 Java 失效」才回落到自动，不再擅自钉一个具体路径。
 
             // 扫描完整结束：专用信号（QML 弹 toast 只用它，避免开始/完成/选中多重通知）
             emit javaScanFinished();
@@ -486,12 +915,21 @@ QVariantList SettingsBackend::scanJavaInstallations()
 QVariantList SettingsBackend::availableJavaList()
 {
     // Return cached list immediately — no sync disk scan
+    // ⚠ 下标契约：这里的顺序就是 selectJavaByIndex(index) 的顺序 —— 两者都只遍历
+    // m_cachedJavaList，不各自排序、不各自过滤。要改排序请只改 rebuildJavaList()。
     QVariantList list;
-    for (const auto& j : m_cachedJavaList) {
+    for (int i = 0; i < m_cachedJavaList.size(); ++i) {
+        const JavaInfo& j = m_cachedJavaList.at(i);
         list.append(QVariantMap{
             { QStringLiteral("path"), j.path },
             { QStringLiteral("version"), j.version },
-            { QStringLiteral("major"), j.major }
+            { QStringLiteral("major"), j.major },
+            // manual=true：用户手动添加的外部 Java，列表里可以删；
+            // 扫描发现的项删不掉（删了下次扫描还会回来），QML 据此隐藏删除按钮。
+            { QStringLiteral("manual"), isManualJavaPath(j.path) },
+            { QStringLiteral("index"), i },
+            { QStringLiteral("current"), !m_javaPath.isEmpty()
+                  && javaPathKey(m_javaPath) == javaPathKey(j.path) }
         });
     }
     return list;
@@ -501,14 +939,17 @@ void SettingsBackend::selectJavaByIndex(int index)
 {
     const auto& results = cachedJavaList();
     if (index < 0 || index >= results.size()) {
+        setJavaLastError(tr("Java 索引无效: %1").arg(index));
         emit logMessage(tr("[失败] Java 索引无效: %1").arg(index));
         return;
     }
     const auto& info = results[index];
+    m_javaAutoMode = false;
     m_javaPath = info.path;
     m_javaVersion = info.version;
     m_javaMajor = info.major;
     m_javaReady = true;
+    m_javaLastError.clear();
     saveSettings();
     emit logMessage(tr("[完成] 已切换 Java %1: %2")
                         .arg(info.major).arg(info.path));
@@ -525,10 +966,13 @@ QString SettingsBackend::autoSelectJava()
     }
     if (!best && !results.isEmpty()) best = &results.first();
     if (best) {
+        // 显式「自动检测」= 用户让启动器挑一个装好的 → 这是手动选中，不是自动匹配模式
+        m_javaAutoMode = false;
         m_javaPath = best->path;
         m_javaVersion = best->version;
         m_javaMajor = best->major;
         m_javaReady = true;
+        m_javaLastError.clear();
         saveSettings();
         emit logMessage(tr("[完成] 已选择 Java %1: %2")
                             .arg(best->major).arg(best->path));
@@ -542,22 +986,48 @@ QString SettingsBackend::autoSelectJava()
 
 void SettingsBackend::useAutoJava()
 {
-    if (m_javaPath.isEmpty() && !m_javaReady) return;
+    // 已经是自动模式就不再重复写盘（QML 每次进页面都可能点到）
+    if (m_javaAutoMode && m_javaPath.isEmpty() && !m_javaReady) return;
     // 清空手动指定：启动时 shadow_backend 的 resolve 逻辑会走 findJavaForVersion，
     // 按每个版本需要的 Java 主版本自动匹配（改这里之前 setJavaPath("") 是被拒绝的）。
+    m_javaAutoMode = true;
     m_javaPath.clear();
     m_javaVersion.clear();
     m_javaMajor = 0;
     m_javaReady = false;
+    m_javaLastError.clear();
     saveSettings();
     emit javaPathChanged();
     emit javaReadyChanged();
     emit logMessage(tr("[完成] 已改为自动选择 Java（启动时按版本需求匹配）"));
 }
 
+// 匹配规则**只有一份**（本函数），findJavaForVersion() 与
+// findJavaForMajorThreadSafe() 都走它 —— 两处各写一份必然分叉
+// （本项目已经有过「同一匹配规则多份实现」的事故）。
+// 返回命中下标，-1 = 没有可用项。
+int SettingsBackend::pickJavaIndex(const QVector<JavaInfo>& list,
+                                   int requiredMajor, int maxMajor)
+{
+    int exact = -1;
+    int closestHigher = -1;
+    int closestDiff = INT_MAX;
+    for (int i = 0; i < list.size(); ++i) {
+        const int major = list.at(i).major;
+        if (maxMajor > 0 && major > maxMajor) continue;   // 超出兼容上限跳过
+        if (major == requiredMajor) { exact = i; break; } // exact match always wins
+        if (major >= requiredMajor) {
+            const int diff = major - requiredMajor;
+            if (diff < closestDiff) { closestDiff = diff; closestHigher = i; }
+        }
+    }
+    // Java 8: exact match mandatory（Java 9+ 打不开 pre-1.6 Forge/LaunchWrapper）
+    if (exact < 0 && requiredMajor == 8) return -1;
+    return exact >= 0 ? exact : closestHigher;
+}
+
 QString SettingsBackend::findJavaForVersion(int requiredMajor, int maxMajor)
 {
-    // Searches cached Java list for best match to required major version.
     // Strategy:
     //   1. Exact match (== requiredMajor) → always preferred
     //   2. Closest higher match (>= requiredMajor, smallest diff) → compatible
@@ -574,46 +1044,39 @@ QString SettingsBackend::findJavaForVersion(int requiredMajor, int maxMajor)
         return {};
     }
     
-    const JavaInfo* exactMatch = nullptr;
-    const JavaInfo* closestHigher = nullptr;
-    int closestDiff = INT_MAX;
-    
-    for (const auto& j : results) {
-        if (maxMajor > 0 && j.major > maxMajor) continue;   // 超出兼容上限跳过
-        if (j.major == requiredMajor) {
-            exactMatch = &j;
-            break; // exact match always wins, stop early
+    const int idx = pickJavaIndex(results, requiredMajor, maxMajor);
+    if (idx < 0) {
+        if (requiredMajor == 8) {
+            qCWarning(logLaunch) << QStringLiteral("[JAVA] 需要Java 8但未找到")
+                                 << "Java 9+ is incompatible with pre-1.6 Forge/LaunchWrapper";
+        } else {
+            qCWarning(logLaunch) << QStringLiteral("[JAVA] 缺少Java %1 未找到匹配").arg(requiredMajor)
+                                 << "but no compatible Java ≥" << requiredMajor << "found";
         }
-        if (j.major >= requiredMajor) {
-            int diff = j.major - requiredMajor;
-            if (diff < closestDiff) {
-                closestDiff = diff;
-                closestHigher = &j;
-            }
-        }
-    }
-    
-    const JavaInfo* best = exactMatch ? exactMatch : closestHigher;
-    
-    // Java 8: exact match mandatory (Java 9+ breaks LaunchWrapper for old versions)
-    if (!exactMatch && requiredMajor == 8) {
-        qCWarning(logLaunch) << QStringLiteral("[JAVA] 需要Java 8但未找到")
-                             << "Java 9+ is incompatible with pre-1.6 Forge/LaunchWrapper";
         return {};
     }
-    
-    if (best) {
-        qCInfo(logLaunch) << QStringLiteral("[JAVA] Requires Java %1 → matched Java %2%3 at %4")
-                            .arg(requiredMajor).arg(best->major)
-                            .arg(best == exactMatch ? QString()
-                                 : QStringLiteral(" (+%1)").arg(best->major - requiredMajor))
-                            .arg(best->path);
-        return best->path;
+
+    const JavaInfo& best = results.at(idx);
+    qCInfo(logLaunch) << QStringLiteral("[JAVA] Requires Java %1 → matched Java %2%3 at %4")
+                        .arg(requiredMajor).arg(best.major)
+                        .arg(best.major == requiredMajor ? QString()
+                             : QStringLiteral(" (+%1)").arg(best.major - requiredMajor))
+                        .arg(best.path);
+    return best.path;
+}
+
+QString SettingsBackend::findJavaForMajorThreadSafe(int requiredMajor, int maxMajor) const
+{
+    // worker 线程（ModLoaderInstaller::findJavaPath）在用：只读一份加锁快照，
+    // 不触发扫描、不 emit 信号。列表为空时返回空 → 调用方继续走自己的探测链。
+    QVector<JavaInfo> snapshot;
+    {
+        QMutexLocker locker(&m_javaListMutex);
+        snapshot = m_cachedJavaList;
     }
-    
-    qCWarning(logLaunch) << QStringLiteral("[JAVA] 缺少Java %1 未找到匹配").arg(requiredMajor)
-                          << "but no compatible Java ≥" << requiredMajor << "found";
-    return {};
+    if (snapshot.isEmpty()) return {};
+    const int idx = pickJavaIndex(snapshot, requiredMajor, maxMajor);
+    return idx < 0 ? QString() : snapshot.at(idx).path;
 }
 
 QString SettingsBackend::detectJava() { return autoSelectJava(); }
@@ -622,15 +1085,35 @@ QString SettingsBackend::openJavaFileDialog()
 {
     // Use the QML engine's root object as parent to avoid modal issues
     QWidget* parentWidget = nullptr;
-    QString path = QFileDialog::getOpenFileName(
-        parentWidget, tr("选择 Java 可执行文件"),
+    // 多选：多 Java 场景下一次挑多个 JDK 是最自然的操作。
+    // 每个路径都走 addJavaPath() 的同一套校验；最后一个成功的会成为当前 Java。
+    const QStringList paths = QFileDialog::getOpenFileNames(
+        parentWidget, tr("选择 Java 可执行文件（可按住 Ctrl 多选）"),
         QStringLiteral("C:\\Program Files\\Java"),
         tr("Java 可执行文件 (java.exe javaw.exe);;所有文件 (*.*)"));
-    if (!path.isEmpty()) {
-        setJavaPath(path);
-        return path;
+    if (paths.isEmpty()) {
+        // 用户取消：不算错误（否则 QML 会把「已取消」当失败弹 toast）
+        m_javaLastError.clear();
+        return {};
     }
-    return {};
+    QString lastAdded;
+    QStringList failures;
+    for (const QString& p : paths) {
+        if (addJavaPath(p)) {
+            lastAdded = p;
+        } else if (!m_javaLastError.isEmpty()) {
+            failures.append(m_javaLastError);
+        }
+    }
+    if (lastAdded.isEmpty()) {
+        // 一条都没加进去：lastJavaError() 里留着最后一条原因，交给 QML 弹 toast
+        return {};
+    }
+    // 部分成功：成功的那条正常返回；失败的逐条进日志，不静默吞掉。
+    for (const QString& f : failures)
+        emit logMessage(tr("[跳过] %1").arg(f));
+    m_javaLastError.clear();
+    return lastAdded;
 }
 
 QString SettingsBackend::browseJava() { return openJavaFileDialog(); }
@@ -1347,9 +1830,16 @@ QVector<SettingsBackend::JavaInfo> SettingsBackend::findAllJava()
 #endif
 
     // Filter out user-removed Java paths
+    // 这份集合现在会在运行时被改写（用户点删除），而本函数跑在扫描线程里 ——
+    // 必须先在锁里拷一份快照，否则 QSet 的并发读写是 UB。
+    QSet<QString> removedSnapshot;
+    {
+        QMutexLocker locker(&m_javaListMutex);
+        removedSnapshot = m_javaRemovedPaths;
+    }
     results.erase(std::remove_if(results.begin(), results.end(),
-        [this](const JavaInfo& j) {
-            return m_javaRemovedPaths.contains(QDir::cleanPath(QFileInfo(j.path).absolutePath()).toLower());
+        [&removedSnapshot](const JavaInfo& j) {
+            return removedSnapshot.contains(QDir::cleanPath(QFileInfo(j.path).absolutePath()).toLower());
         }), results.end());
 
     return results;
@@ -1385,30 +1875,51 @@ bool SettingsBackend::tryAddJavaResult(const QString& exePath,
     return true;
 }
 
-SettingsBackend::JavaInfo SettingsBackend::getJavaInfo(const QString& exePath)
+SettingsBackend::JavaInfo SettingsBackend::getJavaInfo(const QString& exePath, QString* reason)
 {
     JavaInfo info;
     info.path = exePath;
+    const auto fail = [reason](const QString& why) {
+        if (reason) *reason = why;
+    };
+
+    if (!QFileInfo(exePath).isFile()) {
+        fail(tr("文件不存在，或不是普通文件"));
+        return info;
+    }
+
     QProcess proc;
     proc.start(exePath, QStringList() << QStringLiteral("-version"));
-    proc.waitForFinished(10000);
+    if (!proc.waitForFinished(10000)) {
+        proc.kill();
+        proc.waitForFinished(1000);
+        // 32 位 exe 在 64 位系统上会立刻退出 / 起不来，这里给一句更可行动的原因。
+        fail(tr("运行 java -version 超时或无法启动（32 位 Java 在这个系统上跑不了，也可能文件已损坏）"));
+        return info;
+    }
     QString output = QString::fromLocal8Bit(proc.readAllStandardError());
     if (output.isEmpty()) output = QString::fromLocal8Bit(proc.readAllStandardOutput());
-    if (output.isEmpty()) return info;
+    if (output.isEmpty()) {
+        fail(tr("java -version 没有输出（这个文件可能不是 Java 可执行文件）"));
+        return info;
+    }
 
     // 输出检查
     QString lower = output.toLower();
     if (lower.contains(QStringLiteral("/lib/ext exists"))) {
         qCWarning(logJava) << QStringLiteral("Java rejected (/lib/ext exists): %1").arg(exePath);
+        fail(tr("Java 报 /lib/ext 错误（安装已损坏，或与其他 JDK 混装）"));
         return info;
     }
     if (lower.contains(QStringLiteral("a fatal error")) || lower.contains(QStringLiteral("error: "))) {
         qCWarning(logJava) << QStringLiteral("Java rejected (fatal error): %1").arg(exePath);
+        fail(tr("java -version 报致命错误（安装不完整或与其他 JDK 冲突）"));
         return info;
     }
     // Reject 32-bit Java (MC needs 64-bit)
     if (!lower.contains(QStringLiteral("64-bit"))) {
         qCWarning(logJava) << QStringLiteral("Java rejected (not 64-bit): %1").arg(exePath);
+        fail(tr("这不是 64 位 Java（Minecraft 需要 64 位运行时）"));
         return info;
     }
 
@@ -1418,9 +1929,15 @@ SettingsBackend::JavaInfo SettingsBackend::getJavaInfo(const QString& exePath)
         QRegularExpression re2(QStringLiteral("version\\s+(\\S+)"));
         match = re2.match(output);
     }
-    if (match.hasMatch()) {
-        info.version = match.captured(1);
-        info.major = parseMajorVersion(info.version);
+    if (!match.hasMatch()) {
+        fail(tr("无法从 java -version 的输出里解析出版本号"));
+        return info;
+    }
+    info.version = match.captured(1);
+    info.major = parseMajorVersion(info.version);
+    if (info.major <= 0) {
+        fail(tr("Java 版本号无法识别: %1").arg(info.version));
+        return info;
     }
     return info;
 }
@@ -1562,10 +2079,14 @@ void SettingsBackend::loadJavaList()
     m_javaRemovedPaths.clear();
     for (const auto& p : removed) m_javaRemovedPaths.insert(p.toLower());
 
-    // Load cached Java list
+    // 手动添加的外部 Java（新键 java/userPaths）—— 每次启动都要重新读，
+    // 它是「重启后还在」的唯一真源；文件暂时不在也保留（外接盘/网络盘场景）。
+    loadJavaUserPaths();
+
+    // Load scanned Java list（既有键 java/list/*，语义不变：只有扫描发现的项）
+    m_scannedJavaList.clear();
     int count = s.value(QStringLiteral("java/listCount"), 0).toInt();
     if (count > 0) {
-        QVector<JavaInfo> loaded;
         for (int i = 0; i < count; ++i) {
             QString prefix = QStringLiteral("java/list/%1/").arg(i);
             JavaInfo j;
@@ -1573,19 +2094,49 @@ void SettingsBackend::loadJavaList()
             j.version = s.value(prefix + QStringLiteral("version")).toString();
             j.major = s.value(prefix + QStringLiteral("major"), 0).toInt();
             if (!j.path.isEmpty() && QFileInfo::exists(j.path)) {
-                loaded.append(j);
+                m_scannedJavaList.append(j);
             }
         }
-        if (!loaded.isEmpty()) {
-            m_cachedJavaList = loaded;
-            m_javaCacheValid = true;
+    }
+
+    // 合并两个来源 → m_cachedJavaList（唯一列表，UI 与匹配器都读它）
+    rebuildJavaList();
+
+    // ── 老配置一次性迁移（单 Java 时代 → 多 Java）──
+    // 旧版本只有唯一路径 java/path，而且它可能指向扫描范围之外的 JDK（手工浏览加的）。
+    // 不补进列表的话，UI 上「当前 Java」有值却没有任何一行被选中，用户重扫/切走后就
+    // 再也找不回来 —— 这正是「重新扫描会丢掉手动加的路径」的根因。
+    // 只在启动加载时做一次（之后靠 java/userPaths 存活），不在每次 rebuild 里做：
+    // 否则「选中一条扫描项」也会把它变成手动项，用户会看到凭空多出来的「手动」标记。
+    bool scannedHasCurrent = false;
+    if (!m_javaPath.isEmpty()) {
+        const QString curBin = javaPathKey(QFileInfo(m_javaPath).absolutePath());
+        for (const JavaInfo& j : m_scannedJavaList) {
+            if (javaPathKey(QFileInfo(j.path).absolutePath()) == curBin) { scannedHasCurrent = true; break; }
+        }
+    }
+    if (!m_javaPath.isEmpty() && QFileInfo::exists(m_javaPath)
+        && !isManualJavaPath(m_javaPath) && !scannedHasCurrent) {
+        JavaInfo legacy;
+        legacy.path    = m_javaPath;
+        legacy.version = m_javaVersion;
+        legacy.major   = m_javaMajor;
+        if (legacy.major == 0) legacy = getJavaInfo(m_javaPath);
+        if (legacy.major > 0) {
+            addJavaPathInternal(legacy);
+            saveJavaUserPaths();
+            qCInfo(logJava) << QStringLiteral("[Java] 已把旧配置里的 Java 并入手动列表: %1")
+                                   .arg(legacy.path);
+            rebuildJavaList();   // ← 必须放在 addJavaPathInternal 之后，否则列表里还是缺这一项
         }
     }
 }
 
 // ============================================================
-// saveJavaList -- persist Java list to QSettings
+// saveJavaList -- persist **scan results** to QSettings（java/list/*）
 // ============================================================
+// ⚠ 只应传扫描结果：手动项有独立键 java/userPaths。把合并列表写进 java/list/*
+// 会让老版本启动器把用户手动加的 Java 当成「扫描发现的」，语义就此混淆。
 
 void SettingsBackend::saveJavaList(const QVector<JavaInfo>& list)
 {

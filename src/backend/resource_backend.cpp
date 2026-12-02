@@ -257,6 +257,8 @@ ResourceBackend::ResourceBackend(QObject* parent)
             this, &ResourceBackend::onModFileDownloadFailed);
     connect(m_modMgr, &ModManager::modFileDownloadCancelled,
             this, &ResourceBackend::modFileDownloadCancelled);
+    connect(m_modMgr, &ModManager::modFileDownloadSkipped,
+            this, &ResourceBackend::modFileDownloadSkipped);
     connect(m_modMgr, &ModManager::versionDependenciesResolved,
             this, &ResourceBackend::versionDependenciesResolved);
     connect(m_modMgr, &ModManager::versionFileResolved,
@@ -2405,8 +2407,39 @@ void ResourceBackend::fetchCfDependencies(const QString& modId)
 
 void ResourceBackend::resolveCfDependencies(const QString& modId, const QVariantList& deps)
 {
-    const int total = qMin(deps.size(), 24);   // 上限提到 24：Mekanism 全家桶 24 个依赖场景（2026-08-07）
+    // ── 按 project_id 去重（2026-12-03）──
+    // 以前直接 deps.size() 建表：同一个 modId 出现两次就会派两条解析任务、
+    // 依赖卡片里出现两行同一个前置，total 的 24 上限也被重复项吃掉名额。
+    // 取舍与 Modrinth 侧一致：required 优先；同优先级保留先出现的（CF 无 version_id，
+    // 只有关系类型可判，所以「先出现」是唯一稳定的次序依据）。
+    QVariantList uniq;
+    QMap<QString, int> seenIdx;    // project_id → uniq 下标
+    for (const QVariant& v : deps) {
+        const QVariantMap d = v.toMap();
+        const QString pid = d.value(QStringLiteral("project_id")).toString();
+        if (pid.isEmpty()) continue;
+        const QString t = d.value(QStringLiteral("dependency_type"),
+                                  QStringLiteral("required")).toString();
+        const auto it = seenIdx.constFind(pid);
+        if (it == seenIdx.constEnd()) {
+            seenIdx[pid] = uniq.size();
+            uniq.append(d);
+            continue;
+        }
+        // 已有同 project：只有「optional → required」才覆盖，其余保留先出现的
+        const QVariantMap prev = uniq.at(it.value()).toMap();
+        if (t == QStringLiteral("required")
+            && prev.value(QStringLiteral("dependency_type")).toString() != QStringLiteral("required")) {
+            uniq[it.value()] = d;
+        }
+    }
+    const int total = qMin(uniq.size(), 24);   // 上限提到 24：Mekanism 全家桶 24 个依赖场景（2026-08-07）
     if (!m_cfApi || total <= 0) { emit cfDependenciesResolved(modId, {}); return; }
+    if (uniq.size() != deps.size()) {
+        qCInfo(logApp) << QStringLiteral("[CF依赖] modId=%1 去重 %2 → %3（按 project_id）")
+                              .arg(modId).arg(deps.size()).arg(uniq.size());
+    }
+    const QVariantList deduped = uniq.mid(0, total);
 
     constexpr int kWorkers = 4;   // 与司南引擎并发数一致（2026-08-07）
 
@@ -2447,9 +2480,9 @@ void ResourceBackend::resolveCfDependencies(const QString& modId, const QVariant
         emit cfDependenciesResolved(modId, list);
     };
 
-    *proc = [this, modId, deps, total, out, pending, proc, finishIfAll](int idx) {
+    *proc = [this, modId, deduped, total, out, pending, proc, finishIfAll](int idx) {
         if (idx >= total) return;
-        const QVariantMap dep = deps[idx].toMap();
+        const QVariantMap dep = deduped[idx].toMap();
         const QString pid = dep.value(QStringLiteral("project_id")).toString();
         const QString depType = dep.value(QStringLiteral("dependency_type"),
                                            QStringLiteral("required")).toString();
@@ -2833,14 +2866,22 @@ void ResourceBackend::retryModFileDownload(int downloadId)
     m_modMgr->retryModFileDownload(downloadId);
 }
 
-void ResourceBackend::fetchVersionDependencies(const QString& slug, const QString& versionId)
+void ResourceBackend::fetchVersionDependencies(const QString& slug, const QString& versionId,
+                                               const QString& targetGameVersion,
+                                               const QString& targetLoader)
 {
-    m_modMgr->fetchVersionDependencies(slug, versionId);
+    m_modMgr->fetchVersionDependencies(slug, versionId, targetGameVersion, targetLoader);
 }
 
 void ResourceBackend::fetchVersionFile(const QString& versionId)
 {
     m_modMgr->fetchVersionFile(versionId);
+}
+
+QString ResourceBackend::checkModFileTarget(const QString& dirPath, const QString& filename,
+                                            qint64 expectedSize, const QString& sha1) const
+{
+    return m_modMgr->checkModFileTarget(dirPath, filename, expectedSize, sha1);
 }
 
 void ResourceBackend::onModFileDownloadStarted(int downloadId, const QString& fileName,

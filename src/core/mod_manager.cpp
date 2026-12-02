@@ -402,6 +402,196 @@ void ModManager::onVersionsForDownload(const QString& slug, const QJsonArray& fi
 }
 
 // ═══════════════════════════════════════════════════════════
+// 前置解析缓存 + 目标文件查重（2026-12-03）
+// ═══════════════════════════════════════════════════════════
+
+// 组合覆盖判定：已解析结果必须同时覆盖「想要的全部 MC 版本」与「至少一个加载器」。
+// 空约束视为不过滤（与 Modrinth 的 query 语义一致：不传就是不限）。
+bool ModManager::depSatisfies(const ResolvedDep& r,
+                              const QStringList& wantGameVersions,
+                              const QStringList& wantLoaders)
+{
+    if (wantGameVersions.isEmpty() && wantLoaders.isEmpty()) return true;
+    if (!wantGameVersions.isEmpty()) {
+        for (const QString& g : wantGameVersions)
+            if (!r.gameVersions.contains(g)) return false;
+    }
+    if (!wantLoaders.isEmpty()) {
+        bool any = false;
+        for (const QString& l : wantLoaders)
+            if (r.loaders.contains(l)) { any = true; break; }
+        if (!any) return false;
+    }
+    return true;
+}
+
+QString ModManager::depCacheKey(const QString& projectId,
+                                const QStringList& gameVersions,
+                                const QStringList& loaders)
+{
+    // 组合键必须稳定：排序后再拼，避免调用方传进来的顺序影响命中。
+    QStringList g = gameVersions;
+    QStringList l = loaders;
+    g.sort();
+    l.sort();
+    return projectId + QLatin1Char('|') + g.join(QLatin1Char(','))
+           + QLatin1Char('|') + l.join(QLatin1Char(','));
+}
+
+void ModManager::rememberResolvedDep(const ResolvedDep& r,
+                                     const QStringList& wantGameVersions,
+                                     const QStringList& wantLoaders)
+{
+    if (r.projectId.isEmpty() || r.filename.isEmpty()) return;
+    const QString key = depCacheKey(r.projectId, wantGameVersions, wantLoaders);
+    if (m_resolvedDepCache.contains(key)) return;   // canonical 只写一次
+    m_resolvedDepCache[key] = r;
+    qCInfo(logApp) << QStringLiteral("[依赖缓存] 记住 %1=%2 文件=%3（本组合以后都用它）")
+                          .arg(r.projectId, r.versionNumber, r.filename);
+}
+
+void ModManager::resolveDepFileFor(const QString& projectId,
+                                   const QStringList& wantGameVersions,
+                                   const QStringList& wantLoaders,
+                                   std::function<void(const ResolvedDep&)> done)
+{
+    // 1) 本组合已经有 canonical → 直接复用，不再发请求。
+    //    「同一 project 在不同父资源之间已解析过的版本要复用」就落在这里：
+    //    同一实例里先打开的父资源决定了这个前置用哪个版本，后面的父资源一律跟随，
+    //    于是不会再出现「同一前置两个版本都落盘」。
+    //    兼容性不满足（换了实例 / 换了加载器）才往下走，按新组合重新解析。
+    const auto cached = m_resolvedDepCache.constFind(depCacheKey(projectId, wantGameVersions, wantLoaders));
+    if (cached != m_resolvedDepCache.constEnd()
+        && depSatisfies(cached.value(), wantGameVersions, wantLoaders)) {
+        qCInfo(logApp) << QStringLiteral("[依赖缓存] 命中 project=%1 版本=%2（不再重复解析）")
+                              .arg(projectId, cached.value().versionNumber);
+        if (done) done(cached.value());
+        return;
+    }
+
+    // 2) 没解析过 / 已解析的不覆盖当前约束 → 按约束问一次
+    QUrl u(MODRINTH_API + QStringLiteral("/project/") + projectId + QStringLiteral("/version"));
+    QUrlQuery q;
+    if (!wantGameVersions.isEmpty())
+        q.addQueryItem(QStringLiteral("game_versions"),
+            QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(wantGameVersions))
+                                  .toJson(QJsonDocument::Compact)));
+    if (!wantLoaders.isEmpty())
+        q.addQueryItem(QStringLiteral("loaders"),
+            QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(wantLoaders))
+                                  .toJson(QJsonDocument::Compact)));
+    if (!q.isEmpty()) u.setQuery(q);
+
+    const QString reqDesc = (wantGameVersions.isEmpty() ? QStringLiteral("*")
+                                                        : wantGameVersions.join(QLatin1Char(',')))
+                            + QLatin1Char('/')
+                            + (wantLoaders.isEmpty() ? QStringLiteral("*")
+                                                     : wantLoaders.join(QLatin1Char(',')));
+
+    fetchViaSinan(u.toString(), true,
+        [this, projectId, reqDesc, wantGameVersions, wantLoaders, done](int st, const QByteArray& b) {
+            ResolvedDep r;
+            r.projectId = projectId;
+            if (st == 200) {
+                const QJsonArray arr = QJsonDocument::fromJson(b).array();
+                // /project/{id}/version 返回按 date_published 倒序（最新在前），
+                // game_versions / loaders 是 OR 过滤。所以不能无条件拿 arr.first()：
+                // first 可能是「最新、但只支持父版本跨度里较新那个 MC」的构建
+                // （实测 jei 19.76.1.484 → mezz_config 0.7.1 只支持 1.21.1，而父版本声明了 1.21）。
+                // 这里取「第一个真正覆盖全部请求 MC 版本 + 命中请求加载器」的版本，
+                // 也就是兼容这个组合的最新版。
+                for (const QJsonValue& vv : arr) {
+                    const QJsonObject v0 = vv.toObject();
+                    QStringList gv;
+                    for (const QJsonValue& g : v0.value(QStringLiteral("game_versions")).toArray())
+                        gv.append(g.toString());
+                    QStringList ld;
+                    for (const QJsonValue& l : v0.value(QStringLiteral("loaders")).toArray())
+                        ld.append(l.toString().toLower());
+
+                    bool covers = true;
+                    for (const QString& g : wantGameVersions)
+                        if (!gv.contains(g)) { covers = false; break; }
+                    if (covers && !wantLoaders.isEmpty()) {
+                        bool anyLoader = false;
+                        for (const QString& l : wantLoaders)
+                            if (ld.contains(l)) { anyLoader = true; break; }
+                        covers = anyLoader;
+                    }
+                    if (!covers) continue;   // 更新但不是我们要的兼容面 → 往下找
+
+                    const QJsonArray fs = v0.value(QStringLiteral("files")).toArray();
+                    QJsonObject picked;
+                    for (const QJsonValue& fv : fs) {
+                        const QJsonObject f = fv.toObject();
+                        if (f.value(QStringLiteral("primary")).toBool()) { picked = f; break; }
+                    }
+                    if (picked.isEmpty() && !fs.isEmpty()) picked = fs.first().toObject();
+                    if (picked.isEmpty()) continue;
+
+                    r.versionId = v0.value(QStringLiteral("id")).toString();
+                    r.versionNumber = v0.value(QStringLiteral("version_number")).toString();
+                    r.url = picked.value(QStringLiteral("url")).toString();
+                    r.filename = picked.value(QStringLiteral("filename")).toString();
+                    r.size = static_cast<qint64>(picked.value(QStringLiteral("size")).toDouble());
+                    r.sha1 = picked.value(QStringLiteral("hashes")).toObject()
+                                 .value(QStringLiteral("sha1")).toString();
+                    r.gameVersions = gv;
+                    r.loaders = ld;
+                    r.datePublished = v0.value(QStringLiteral("date_published")).toString();
+                    break;
+                }
+            }
+            if (!r.filename.isEmpty()) {
+                // 记住它 = 本组合的 canonical。后面的父资源直接复用，不再各自挑一个版本。
+                rememberResolvedDep(r, wantGameVersions, wantLoaders);
+                // 并发情况下「记住」可能没写进去（别的请求先写了同一个键），
+                // 所以一律以缓存里的 canonical 为准回传，保证同一组合只有一个答案。
+                const auto eff = m_resolvedDepCache.constFind(
+                    depCacheKey(projectId, wantGameVersions, wantLoaders));
+                if (eff != m_resolvedDepCache.constEnd()) r = eff.value();
+                qCInfo(logApp) << QStringLiteral("[依赖解析] project=%1 约束=%2 → 版本=%3 文件=%4")
+                                      .arg(projectId, reqDesc, r.versionNumber, r.filename);
+            } else {
+                qCWarning(logApp) << QStringLiteral("[依赖解析] project=%1 约束=%2 → 没有兼容文件")
+                                         .arg(projectId, reqDesc);
+            }
+            if (done) done(r);
+        },
+        [projectId, reqDesc, done](const QString& err) {
+            qCWarning(logApp) << QStringLiteral("[依赖解析] project=%1 约束=%2 失败: %3")
+                                     .arg(projectId, reqDesc, err);
+            if (done) done(ResolvedDep());
+        });
+}
+
+// 目标目录里已有同名文件时怎么处理 —— 一律「跳过 + 说明」，绝不覆盖。
+QString ModManager::checkModFileTarget(const QString& dirPath, const QString& filename,
+                                       qint64 expectedSize, const QString& sha1) const
+{
+    if (dirPath.isEmpty() || filename.isEmpty()) return QString();
+    const QString path = dirPath + QLatin1Char('/') + filename;
+    const QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile()) return QString();
+
+    // 大小能判就先判大小：不一致 = 另一个文件（同项目不同版本、或同名不同源）
+    if (expectedSize > 0 && fi.size() != expectedSize) return QStringLiteral("conflict");
+
+    // 大小一致（或没有大小）时再用 sha1 判；没有 sha1 就只能说「无法判断」
+    if (!sha1.isEmpty()) {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return QStringLiteral("unverified");
+        QCryptographicHash hash(QCryptographicHash::Sha1);
+        hash.addData(&f);
+        f.close();
+        const QString actual = hash.result().toHex().toLower();
+        return actual == sha1.toLower() ? QStringLiteral("same") : QStringLiteral("conflict");
+    }
+    if (expectedSize > 0) return QStringLiteral("same");   // 大小已对上，当作同一份
+    return QStringLiteral("unverified");
+}
+
+// ═══════════════════════════════════════════════════════════
 // Mod file download — user-chosen save path
 // ═══════════════════════════════════════════════════════════
 
@@ -409,6 +599,34 @@ int ModManager::downloadModFile(const QString& url, const QString& savePath,
                                  const QString& displayName, qint64 expectedSize,
                                  const QString& sha1, qint64 receivedOffset, int resumeId)
 {
+    // ── 落盘前查重（2026-12-03）──
+    // 只拦「全新下载」：续传/重试（resumeId>=0 或 receivedOffset>0）是用户对同一文件的
+    // 明确继续意图，不该再判「已存在」。
+    if (resumeId < 0 && receivedOffset <= 0) {
+        const QFileInfo target(savePath);
+        const QString verdict = checkModFileTarget(target.absolutePath(), target.fileName(),
+                                                   expectedSize, sha1);
+        if (!verdict.isEmpty()) {
+            const int skipId = m_nextModDownloadId++;
+            QString reason;
+            if (verdict == QLatin1String("same"))
+                reason = tr("文件已存在且内容一致，跳过下载：%1").arg(target.fileName());
+            else if (verdict == QLatin1String("conflict"))
+                reason = tr("目标目录已有同名文件但内容不同（%1），为免覆盖已跳过。"
+                            "如需该版本请先手动移走旧文件").arg(target.fileName());
+            else
+                reason = tr("目标目录已有同名文件，且没有可核对的校验值，为免覆盖已跳过：%1")
+                             .arg(target.fileName());
+            qCInfo(logApp) << QStringLiteral("[下载跳过] id=%1 path=%2 verdict=%3")
+                                  .arg(skipId).arg(savePath, verdict);
+            emit logMessage(QStringLiteral("[跳过] ") + reason);
+            // 只发 skipped，不发 started：started 会让进度页先建一条「下载中」的行，
+            // 而这条行永远等不到 finished，界面上就挂着一条假的进行中任务。
+            emit modFileDownloadSkipped(skipId, savePath, reason, displayName);
+            return skipId;
+        }
+    }
+
     int id = (resumeId >= 0) ? resumeId : m_nextModDownloadId++;
     ActiveModDownload dl;
     dl.id = id;
@@ -1303,7 +1521,9 @@ void ModManager::cancel()
 //          version_number,dependency_type}])
 // ============================================================
 
-void ModManager::fetchVersionDependencies(const QString& slug, const QString& versionId)
+void ModManager::fetchVersionDependencies(const QString& slug, const QString& versionId,
+                                          const QString& targetGameVersion,
+                                          const QString& targetLoader)
 {
     Q_UNUSED(slug);
     if (versionId.isEmpty()) {
@@ -1311,8 +1531,13 @@ void ModManager::fetchVersionDependencies(const QString& slug, const QString& ve
         return;
     }
 
+    // 目标组合：调用方给了实例版本/加载器就以它为准（用户明确要装到那个实例里），
+    // 没给则退回父版本自己声明的跨度 —— 既有调用点不传，行为与以前一致。
+    const QString wantGame = targetGameVersion.trimmed();
+    const QString wantLoader = targetLoader.trimmed().toLower();
+
     fetchViaSinan(MODRINTH_API + QStringLiteral("/version/") + versionId, true,
-        [this, versionId](int status, const QByteArray& body) {
+        [this, versionId, wantGame, wantLoader](int status, const QByteArray& body) {
             if (status != 200) {
                 qCWarning(logApp) << "[Modrinth] 获取版本依赖失败 HTTP" << status;
                 emit versionDependenciesResolved(versionId, QVariantList());
@@ -1322,6 +1547,11 @@ void ModManager::fetchVersionDependencies(const QString& slug, const QString& ve
             QJsonObject ver = QJsonDocument::fromJson(body).object();
             QJsonArray depsArr = ver.value(QStringLiteral("dependencies")).toArray();
 
+            // ── 依赖列表去重（2026-12-03）──
+            // 同一个 project_id 在一次依赖响应里出现两次时（required/optional 混排，
+            // 或同 project 给了不同 version_id），旧实现是「先到先得」：先出现的
+            // optional 会被保留、后面的 required 被丢掉。现在 required 优先；
+            // 同优先级保留先出现的 version_id。
             QMap<QString, QString> depType;     // projectId → required/optional
             QMap<QString, QString> depVerId;    // projectId → version_id
             QStringList projIds, verIds;
@@ -1332,10 +1562,15 @@ void ModManager::fetchVersionDependencies(const QString& slug, const QString& ve
                     continue;
                 const QString pid = dep.value(QStringLiteral("project_id")).toString();
                 if (pid.isEmpty()) continue;
-                if (!depType.contains(pid)) depType[pid] = t;
+                const bool isReq = (t == QStringLiteral("required"));
+                if (!depType.contains(pid)) {
+                    depType[pid] = t;
+                    projIds.append(pid);
+                } else if (isReq && depType.value(pid) != QStringLiteral("required")) {
+                    depType[pid] = t;   // optional → required 升级
+                }
                 const QString vid = dep.value(QStringLiteral("version_id")).toString();
                 if (!vid.isEmpty() && !depVerId.contains(pid)) depVerId[pid] = vid;
-                projIds.append(pid);
                 if (!vid.isEmpty() && !verIds.contains(vid)) verIds.append(vid);
             }
 
@@ -1351,8 +1586,9 @@ void ModManager::fetchVersionDependencies(const QString& slug, const QString& ve
             // Modrinth 对很多 required 前置**不给 version_id**（实测 entityculling 的
             // Fabric API 依赖就是 "version_id": null）。这时前端既没有 url 也没有 version_id，
             // 前置就会被静默跳过 —— 这就是"模组能下、前置永远下不下来"的真根因。
-            // 这里对缺失 version_id 的前置，按【本模组的 game_versions + loaders】去问
-            // /project/{id}/version，取最新匹配版本的首个文件，把 url/文件名/大小/sha1 直接回传。
+            // 现在缺 version_id 的前置统一走 resolveDepFileFor()：先看跨请求缓存里有没有
+            // 「已解析过、且覆盖当前组合」的版本，有就复用；没有才按
+            // 【实例组合（给了的话）或父版本的 game_versions + loaders】问一次。
             auto resolvedFiles = std::make_shared<QMap<QString, QJsonObject>>();
             auto pendingResolve = std::make_shared<int>(0);
 
@@ -1367,10 +1603,15 @@ void ModManager::fetchVersionDependencies(const QString& slug, const QString& ve
                     e[QStringLiteral("title")] = title.isEmpty() ? it.key() : title;
                     e[QStringLiteral("slug")] = info.value(QStringLiteral("slug")).toString();
                     e[QStringLiteral("icon_url")] = info.value(QStringLiteral("icon_url")).toString();
-                    const QString vid = depVerId.value(it.key());
+                    QString vid = depVerId.value(it.key());
                     QString vnum = verMap->value(vid);
-                    e[QStringLiteral("version_id")] = vid;
                     const QJsonObject r = resolvedFiles->value(it.key());
+                    // 沿用了本组合的 canonical 时，version_id 必须跟着文件走，
+                    // 否则 UI 会拿一个「和 filename 不配对的 version_id」去查 fileCache，
+                    // 点一下前置卡片反而把它换回父资源钉的另一个版本。
+                    const QString resVid = r.value(QStringLiteral("version_id")).toString();
+                    if (!resVid.isEmpty()) vid = resVid;
+                    e[QStringLiteral("version_id")] = vid;
                     if (vnum.isEmpty()) vnum = r.value(QStringLiteral("version_number")).toString();
                     e[QStringLiteral("version_number")] = vnum;
                     e[QStringLiteral("url")] = r.value(QStringLiteral("url")).toString();
@@ -1390,14 +1631,20 @@ void ModManager::fetchVersionDependencies(const QString& slug, const QString& ve
                 emit versionDependenciesResolved(versionId, list);
             };
 
-            // 父版本的游戏版本 / 加载器，用来给"没给 version_id 的前置"找兼容文件
-            const QString gameVerJson = QString::fromUtf8(
-                QJsonDocument(ver.value(QStringLiteral("game_versions")).toArray()).toJson(QJsonDocument::Compact));
-            const QString loaderJson = QString::fromUtf8(
-                QJsonDocument(ver.value(QStringLiteral("loaders")).toArray()).toJson(QJsonDocument::Compact));
+            // 父版本自己声明的游戏版本 / 加载器。只有调用方没给实例组合时才用它。
+            QStringList parentGames;
+            for (const QJsonValue& g : ver.value(QStringLiteral("game_versions")).toArray())
+                parentGames.append(g.toString());
+            QStringList parentLoaders;
+            for (const QJsonValue& l : ver.value(QStringLiteral("loaders")).toArray())
+                parentLoaders.append(l.toString().toLower());
+
+            // 约束优先级：实例组合（单一、确定）> 父版本跨度（可能是 OR 集合）
+            const QStringList wantGames = wantGame.isEmpty() ? parentGames : QStringList{ wantGame };
+            const QStringList wantLoaders = wantLoader.isEmpty() ? parentLoaders : QStringList{ wantLoader };
 
             auto commonDone = [this, versionId, depType, depVerId, results, verMap, pending,
-                               resolvedFiles, pendingResolve, emitList, gameVerJson, loaderJson]() {
+                               resolvedFiles, pendingResolve, emitList, wantGames, wantLoaders]() {
                 if (--(*pending) > 0) return;
                 // 哪些前置缺 version_id，需要自己找文件
                 QStringList need;
@@ -1406,39 +1653,20 @@ void ModManager::fetchVersionDependencies(const QString& slug, const QString& ve
                 if (need.isEmpty()) { emitList(); return; }
                 *pendingResolve = need.size();
                 for (const QString& pid : need) {
-                    QUrl u(MODRINTH_API + QStringLiteral("/project/") + pid + QStringLiteral("/version"));
-                    QUrlQuery q;
-                    q.addQueryItem(QStringLiteral("game_versions"), gameVerJson);
-                    q.addQueryItem(QStringLiteral("loaders"), loaderJson);
-                    u.setQuery(q);
-                    auto settle = [resolvedFiles, pendingResolve, emitList, pid](const QJsonArray& arr) {
-                        if (!arr.isEmpty()) {
-                            const QJsonObject v0 = arr.first().toObject();
-                            const QJsonArray fs = v0.value(QStringLiteral("files")).toArray();
-                            QJsonObject picked;
-                            for (const QJsonValue& fv : fs) {
-                                const QJsonObject f = fv.toObject();
-                                if (f.value(QStringLiteral("primary")).toBool()) { picked = f; break; }
+                    resolveDepFileFor(pid, wantGames, wantLoaders,
+                        [resolvedFiles, pendingResolve, emitList, pid](const ResolvedDep& r) {
+                            if (!r.url.isEmpty() && !r.filename.isEmpty()) {
+                                QJsonObject o;
+                                o[QStringLiteral("version_id")] = r.versionId;
+                                o[QStringLiteral("url")] = r.url;
+                                o[QStringLiteral("filename")] = r.filename;
+                                o[QStringLiteral("size")] = static_cast<double>(r.size);
+                                o[QStringLiteral("sha1")] = r.sha1;
+                                o[QStringLiteral("version_number")] = r.versionNumber;
+                                (*resolvedFiles)[pid] = o;
                             }
-                            if (picked.isEmpty() && !fs.isEmpty()) picked = fs.first().toObject();
-                            if (!picked.isEmpty()) {
-                                QJsonObject r;
-                                r[QStringLiteral("url")] = picked.value(QStringLiteral("url"));
-                                r[QStringLiteral("filename")] = picked.value(QStringLiteral("filename"));
-                                r[QStringLiteral("size")] = picked.value(QStringLiteral("size"));
-                                r[QStringLiteral("sha1")] = picked.value(QStringLiteral("hashes")).toObject()
-                                                                  .value(QStringLiteral("sha1"));
-                                r[QStringLiteral("version_number")] = v0.value(QStringLiteral("version_number"));
-                                (*resolvedFiles)[pid] = r;
-                            }
-                        }
-                        if (--(*pendingResolve) == 0) emitList();
-                    };
-                    fetchViaSinan(u.toString(), true,
-                        [settle](int st, const QByteArray& b) {
-                            settle(st == 200 ? QJsonDocument::fromJson(b).array() : QJsonArray());
-                        },
-                        [settle](const QString&) { settle(QJsonArray()); });
+                            if (--(*pendingResolve) == 0) emitList();
+                        });
                 }
             };
 
@@ -1473,7 +1701,7 @@ void ModManager::fetchVersionDependencies(const QString& slug, const QString& ve
                     QString::fromUtf8(QJsonDocument(QJsonArray::fromStringList(verIds)).toJson(QJsonDocument::Compact)));
                 vu.setQuery(vq);
                 fetchViaSinan(vu.toString(), true,
-                    [verMap, resolvedFiles, depVerId, commonDone](int s, const QByteArray& b) {
+                    [this, verMap, resolvedFiles, depVerId, wantGames, wantLoaders, commonDone](int s, const QByteArray& b) {
                         if (s == 200) {
                             const QJsonArray arr = QJsonDocument::fromJson(b).array();
                             for (const QJsonValue& vv : arr) {
@@ -1493,16 +1721,57 @@ void ModManager::fetchVersionDependencies(const QString& slug, const QString& ve
                                 }
                                 if (picked.isEmpty() && !fs.isEmpty()) picked = fs.first().toObject();
                                 if (picked.isEmpty()) continue;
-                                QJsonObject r;
-                                r[QStringLiteral("url")] = picked.value(QStringLiteral("url"));
-                                r[QStringLiteral("filename")] = picked.value(QStringLiteral("filename"));
-                                r[QStringLiteral("size")] = picked.value(QStringLiteral("size"));
-                                r[QStringLiteral("sha1")] = picked.value(QStringLiteral("hashes")).toObject()
-                                                                 .value(QStringLiteral("sha1"));
-                                r[QStringLiteral("version_number")] = vo.value(QStringLiteral("version_number"));
                                 // resolvedFiles 是按 project_id 索引的，用 depVerId 反查
                                 for (auto it = depVerId.constBegin(); it != depVerId.constEnd(); ++it) {
-                                    if (it.value() == vid) { (*resolvedFiles)[it.key()] = r; break; }
+                                    if (it.value() != vid) continue;
+                                    const QString pid = it.key();
+
+                                    // ── 同一 project 在多个父资源之间只用一份（2026-12-03）──
+                                    // 病根实例（1.20.1 fabric 实测）：iris 把 Sodium 钉在
+                                    // 0.5.12-beta.2、indium 钉在 0.5.11、reeses-sodium-options
+                                    // 解析出 0.5.13 —— 三个父各自「正确」，合起来就是三个 jar。
+                                    //
+                                    // 规则：本组合（实例 game_version + loader）已经有 canonical 就
+                                    // 一律沿用它，父资源钉的 version_id 不再另开一份；只有当 canonical
+                                    // 不兼容当前组合时，才用父资源钉的这个版本、并把它记为 canonical。
+                                    ResolvedDep rd;
+                                    rd.projectId = pid;
+                                    rd.versionId = vid;
+                                    rd.versionNumber = vo.value(QStringLiteral("version_number")).toString();
+                                    rd.filename = picked.value(QStringLiteral("filename")).toString();
+                                    rd.url = picked.value(QStringLiteral("url")).toString();
+                                    rd.size = static_cast<qint64>(picked.value(QStringLiteral("size")).toDouble());
+                                    rd.sha1 = picked.value(QStringLiteral("hashes")).toObject()
+                                                  .value(QStringLiteral("sha1")).toString();
+                                    for (const QJsonValue& g : vo.value(QStringLiteral("game_versions")).toArray())
+                                        rd.gameVersions.append(g.toString());
+                                    for (const QJsonValue& l : vo.value(QStringLiteral("loaders")).toArray())
+                                        rd.loaders.append(l.toString().toLower());
+                                    rd.datePublished = vo.value(QStringLiteral("date_published")).toString();
+
+                                    const auto canon = m_resolvedDepCache.constFind(
+                                        depCacheKey(pid, wantGames, wantLoaders));
+                                    if (canon != m_resolvedDepCache.constEnd()
+                                        && depSatisfies(canon.value(), wantGames, wantLoaders)) {
+                                        qCInfo(logApp) << QStringLiteral("[依赖缓存] %1 沿用已定版本 %2（父资源钉的是 %3）")
+                                                              .arg(pid, canon.value().filename, rd.filename);
+                                        rd = canon.value();
+                                    } else {
+                                        rememberResolvedDep(rd, wantGames, wantLoaders);
+                                        const auto eff = m_resolvedDepCache.constFind(
+                                            depCacheKey(pid, wantGames, wantLoaders));
+                                        if (eff != m_resolvedDepCache.constEnd()) rd = eff.value();
+                                    }
+
+                                    QJsonObject r;
+                                    r[QStringLiteral("version_id")] = rd.versionId;
+                                    r[QStringLiteral("url")] = rd.url;
+                                    r[QStringLiteral("filename")] = rd.filename;
+                                    r[QStringLiteral("size")] = static_cast<double>(rd.size);
+                                    r[QStringLiteral("sha1")] = rd.sha1;
+                                    r[QStringLiteral("version_number")] = rd.versionNumber;
+                                    (*resolvedFiles)[pid] = r;
+                                    break;
                                 }
                             }
                         }
@@ -1787,9 +2056,15 @@ void ModManager::getModDependencies(const QString& slug, const QString& gameVers
                         continue;
                     QString pid = dep.value(QStringLiteral("project_id")).toString();
                     if (pid.isEmpty()) continue;
+                    // required 优先（2026-12-03）：旧实现是「先到先得」，遍历项目全部版本时
+                    // 先撞上的那个版本如果把它标成 optional，后面的 required 就进不来了，
+                    // 前端于是默认不勾选这个必需前置。
                     if (!depMap.contains(pid)) {
                         QString vid = dep.value(QStringLiteral("version_id")).toString();
                         depMap[pid] = {depType, vid};
+                    } else if (depType == QStringLiteral("required")
+                               && depMap.value(pid).first != QStringLiteral("required")) {
+                        depMap[pid].first = depType;
                     }
                 }
             }

@@ -950,6 +950,22 @@ ShadowBackend::ShadowBackend(QObject* parent)
     // 卡片标记"已取消"（红色失败态，X 变 dismiss），并转发信号 → QML
     // 弹"xxx 取消成功" toast。此前取消后驿道回调静默 erase，卡片永久卡
     // 在下载中状态且无任何反馈。
+    // ── 2026-12-03：目标文件已存在，跳过（不覆盖）──
+    // 这类跳过必须带着原因回到 QML：静默跳过正是「前置/文件莫名少一个」的病根。
+    connect(m_resource, &ResourceBackend::modFileDownloadSkipped,
+            this, [this](int dlId, const QString& filePath, const QString& reason,
+                         const QString& displayName) {
+                if (m_modDownloadCards.contains(dlId)) {
+                    const QString cardId = m_modDownloadCards[dlId];
+                    if (m_version) m_version->failResourceCard(cardId, reason);
+                    m_modDownloadCards.remove(dlId);
+                }
+                if (m_packDownloads.contains(dlId)) {
+                    m_packDownloads.remove(dlId);
+                    m_packDownloading = false;
+                }
+                emit modFileDownloadSkipped(dlId, filePath, reason, displayName);
+            });
     connect(m_resource, &ResourceBackend::modFileDownloadCancelled,
             this, [this](int dlId, const QString& displayName) {
                 if (m_modDownloadCards.contains(dlId)) {
@@ -2390,6 +2406,37 @@ void ShadowBackend::selectJavaByIndex(int index) {
     m_settings->selectJavaByIndex(index);
 }
 
+// ── 多 Java（2026-12-03）──────────────────────────────────────────────
+// QML 的 backend 是 ShadowBackend，SetJavaPane 的 s = backend.settings() 也能直接
+// 调到 SettingsBackend 的 Q_INVOKABLE；这一层转发是为了其它页面（版本设置、启动检查）
+// 不必须拿到 settings() 指针也能用同一套 API。
+
+bool ShadowBackend::addJavaPath(const QString& path) {
+    return m_settings->addJavaPath(path);
+}
+
+bool ShadowBackend::removeJavaPath(const QString& path) {
+    const bool ok = m_settings->removeJavaPath(path);
+    if (ok) qCInfo(logJava) << QStringLiteral("[Java] 已移除手动路径: %1").arg(path);
+    return ok;
+}
+
+bool ShadowBackend::selectJavaByPath(const QString& path) {
+    return m_settings->selectJavaByPath(path);
+}
+
+bool ShadowBackend::isManualJavaPath(const QString& path) const {
+    return m_settings->isManualJavaPath(path);
+}
+
+QString ShadowBackend::lastJavaError() const {
+    return m_settings->lastJavaError();
+}
+
+void ShadowBackend::useAutoJava() {
+    m_settings->useAutoJava();
+}
+
 QVariantMap ShadowBackend::getMemoryStatus() {
     return m_settings->getMemoryStatus();
 }
@@ -3011,7 +3058,8 @@ QString ShadowBackend::classifyDroppedTarget(const QString &pathOrUrl)
         }
         const QList<QZipReader::FileInfo> files = zip.fileInfoList();
         bool hasModrinth = false, hasCfManifest = false, hasFabricMod = false, hasModsToml = false;
-        bool hasShadersDir = false, hasPackMeta = false, hasLevelDat = false;
+        bool hasShadersDir = false, hasShaderProgram = false;
+        bool hasPackMeta = false, hasLevelDat = false;
         bool hasAuthlib = false;
         for (const auto &fi : files) {
             const QString name = fi.filePath;
@@ -3025,7 +3073,25 @@ QString ShadowBackend::classifyDroppedTarget(const QString &pathOrUrl)
             else if (lower == QLatin1String("level.dat")) hasLevelDat = true;
             else if (lower.startsWith(QLatin1String("authlib-injector"))
                      || lower.contains(QLatin1String("yggdrasil"))) hasAuthlib = true;
-            else if (lower.startsWith(QLatin1String("shaders/"))) hasShadersDir = true;
+            else if (lower.startsWith(QLatin1String("shaders/")) && lower.endsWith(QLatin1Char('/')) == false) {
+                hasShadersDir = true;
+                // 「有 shaders/ 目录」不足以说明它是光影包：不少 Mod 自带着色器资源
+                // （实测 MuoniumPlayer-26.3-fabric-2.6.1.jar 里就有 shaders/*.sksl 渲染管线，
+                //  它是个纯客户端 Mod），把它们判成光影包会让拖入导入被拦到光影页。
+                // 光影包的判据是 shaders/ 里真的有 **GLSL 程序**（.fsh/.vsh/.glsl/...），
+                // 或者根上有 shaders.properties —— 那是 Iris/OptiFine 的入口清单。
+                if (lower == QLatin1String("shaders/shaders.properties"))
+                    hasShaderProgram = true;
+                else {
+                    static const char *kProgExts[] = { "fsh", "vsh", "gsh", "glsl", "frag", "vert", "comp", "tesc", "tese" };
+                    const int dot = lower.lastIndexOf(QLatin1Char('.'));
+                    if (dot > 0) {
+                        const QString ext = lower.mid(dot + 1);
+                        for (const char *e : kProgExts)
+                            if (ext == QLatin1String(e)) { hasShaderProgram = true; break; }
+                    }
+                }
+            }
         }
 
         // 整合包优先判定：它的标志文件最明确，且用户拖错时的代价最大
@@ -3033,8 +3099,10 @@ QString ShadowBackend::classifyDroppedTarget(const QString &pathOrUrl)
         if (hasCfManifest && suffix == QStringLiteral("zip")) return QStringLiteral("modpack");
         if (hasAuthlib) return QStringLiteral("authlib");
         if (hasLevelDat) return QStringLiteral("world");
-        if (hasShadersDir) return QStringLiteral("shaderpack");
+        // Mod 元数据必须先于光影判定：Mod 也可以自带 shaders/ 资源目录。
+        // 判反了的后果很直接 —— 拖进 Mod 管理页会被拦，说"这是光影包"。
         if (hasFabricMod || hasModsToml) return QStringLiteral("mod");
+        if (hasShadersDir && hasShaderProgram) return QStringLiteral("shaderpack");
         if (hasPackMeta) return QStringLiteral("resourcepack");
 
         // 有 zip 结构但认不出：仍然按扩展名给一个"较可能"的答案，
@@ -3706,8 +3774,19 @@ void ShadowBackend::retryModFileDownload(int downloadId) {
 }
 
 // ── 2026-08-15：版本级前置依赖（详情页悬停 tooltip）──
-void ShadowBackend::fetchVersionDependencies(const QString& slug, const QString& versionId) {
-    m_resource->fetchVersionDependencies(slug, versionId);
+// 2026-12-03：可选参数透传（实例版本 + 加载器），用于把「缺 version_id 的前置」
+// 钉在用户实际要装的组合上，而不是父版本声明的 OR 跨度。
+void ShadowBackend::fetchVersionDependencies(const QString& slug, const QString& versionId,
+                                             const QString& targetGameVersion,
+                                             const QString& targetLoader) {
+    m_resource->fetchVersionDependencies(slug, versionId, targetGameVersion, targetLoader);
+}
+
+// 2026-12-03：落盘前查重（详情页批量下载用）。
+// 返回 ""/"same"/"conflict"/"unverified"，语义见 ModManager::checkModFileTarget。
+QString ShadowBackend::checkModFileTarget(const QString& dirPath, const QString& filename,
+                                          qint64 expectedSize, const QString& sha1) const {
+    return m_resource->checkModFileTarget(dirPath, filename, expectedSize, sha1);
 }
 
 void ShadowBackend::fetchVersionFile(const QString& versionId) {
@@ -4035,8 +4114,17 @@ void ShadowBackend::openVerifyReport() {
 // ============================================================
 
 QVariantMap ShadowBackend::checkAll(const QString& versionId) {
-    return m_check->checkAll(versionId,
-                             m_settings->javaPath(),
+    // 多 Java（2026-12-03）：自动模式下 javaPath 是空的（= 启动时按版本需求匹配），
+    // 直接把空串喂给 checkJava 会报「Java executable not found」。
+    // 这里先按版本需求解析一次，与启动流程 / exportLaunchScript 的口径保持一致。
+    QString javaPath = m_settings->javaPath();
+    if (javaPath.isEmpty()) {
+        const int requiredMajor = requiredJavaMajor(versionId);
+        int maxMajor = 0;
+        if (requiredMajor == 17) maxMajor = 21;
+        javaPath = m_settings->findJavaForVersion(requiredMajor, maxMajor);
+    }
+    return m_check->checkAll(versionId, javaPath,
                              m_settings->maxMemoryMB(),
                              m_app->gameDir());
 }

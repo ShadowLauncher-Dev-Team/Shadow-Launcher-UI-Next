@@ -50,9 +50,12 @@ Item {
         if (!pane.s) return "—"
         var mode = pane.s.versionJavaMode(pane.versionId)
         var ver = pane.s.javaVersion || ""
-        if (mode === 0) return qsTr("%1 · 跟随全局").arg(ver.length > 0 ? ver : qsTr("未就绪"))
+        // 全局 Java 为空 = 自动选择（启动时按版本需求匹配）。多 Java 之后这是常态，
+        // 显示「未就绪」会让人以为没配 Java（2026-12-03）。
+        if (ver.length === 0) ver = qsTr("自动选择")
+        if (mode === 0) return qsTr("%1 · 跟随全局").arg(ver)
         if (mode === 1) return qsTr("版本目录内 Java")
-        return qsTr("%1 · 已指定").arg(ver.length > 0 ? ver : qsTr("未就绪"))
+        return qsTr("%1 · 已指定").arg(ver)
     }
     readonly property string memText: {
         if (!pane.s) return "—"
