@@ -13,6 +13,7 @@ Item {
     property var fileDl: []
     function dlStateText(d) {
         if (d.state === "done") return qsTr("已完成")
+        if (d.state === "skip") return qsTr("已存在，跳过")
         if (d.state === "fail") return d.error ? qsTr("失败 · %1").arg(d.error) : qsTr("失败")
         var pct = d.total > 0 ? Math.round(d.received / d.total * 100) : 0
         return pct + "%" + (d.speed > 0 ? (" · " + page.fmtSpeed(d.speed)) : "")
@@ -439,7 +440,8 @@ Item {
                             anchors.verticalCenter: parent.verticalCenter
                             text: page.dlStateText(modelData)
                             color: modelData.state === "done" ? Theme.ok
-                                 : (modelData.state === "fail" ? Theme.dangerText : Theme.accentText)
+                                 : (modelData.state === "skip" ? Theme.warn
+                                 : (modelData.state === "fail" ? Theme.dangerText : Theme.accentText))
                             font.family: Theme.fontFamily; font.pixelSize: 12
                         }
                     }

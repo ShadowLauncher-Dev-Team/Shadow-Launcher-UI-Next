@@ -411,6 +411,21 @@ Item {
         function onModFileDownloadCancelled(downloadId, displayName) {
             root._dlPatch(downloadId, { state: "fail", error: qsTr("已取消"), speed: 0, hideAt: Date.now() + 3000 })
         }
+        // 目标目录已有同名文件 → 后端判定「跳过、不覆盖」（2026-12-03）。
+        // 必须单独接：这条不是失败，也不该弹红色错误；但绝不能静默 ——
+        // 静默跳过会让用户以为文件下好了。
+        function onModFileDownloadSkipped(downloadId, filePath, reason, displayName) {
+            root._dlPatch(downloadId, {
+                name: displayName || "", state: "skip", path: filePath || "",
+                error: reason || "", speed: 0, received: -1, hideAt: Date.now() + 6000
+            })
+            if (root._toasted[downloadId]) return
+            var m = {}
+            for (var k in root._toasted) m[k] = root._toasted[k]
+            m[downloadId] = true
+            root._toasted = m
+            toastHost.show(reason || qsTr("文件已存在，已跳过"), 4200, "warning")
+        }
     }
     // 验收钩子：--scheme-flip 延迟 1.5s 切换一次配色（走与外观页相同的 setColorScheme）
     Timer {

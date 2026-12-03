@@ -488,6 +488,13 @@ public:
     Q_INVOKABLE QString autoSelectJava();
     Q_INVOKABLE QString browseJava();
     Q_INVOKABLE void selectJavaByIndex(int index);
+    // ── 多 Java（2026-12-03）：转发给 SettingsBackend，QML 的 backend 是这一层 ──
+    Q_INVOKABLE bool addJavaPath(const QString& path);
+    Q_INVOKABLE bool removeJavaPath(const QString& path);
+    Q_INVOKABLE bool selectJavaByPath(const QString& path);
+    Q_INVOKABLE bool isManualJavaPath(const QString& path) const;
+    Q_INVOKABLE QString lastJavaError() const;
+    Q_INVOKABLE void useAutoJava();
     Q_INVOKABLE QVariantMap getMemoryStatus();
     Q_INVOKABLE void setMinMemory(int mb);
     Q_INVOKABLE void setMaxMemory(int mb);
@@ -589,7 +596,14 @@ public:
     Q_INVOKABLE void resumeModFileDownload(int downloadId);
     Q_INVOKABLE void retryModFileDownload(int downloadId);
     /// 2026-08-15：版本级前置依赖（详情页悬停 tooltip）
-    Q_INVOKABLE void fetchVersionDependencies(const QString& slug, const QString& versionId);
+    Q_INVOKABLE void fetchVersionDependencies(const QString& slug, const QString& versionId,
+                                              const QString& targetGameVersion = QString(),
+                                              const QString& targetLoader = QString());
+    /// 落盘前目标文件查重（2026-12-03）。返回 ""/"same"/"conflict"/"unverified"。
+    /// 详情页批量下载在入队/写盘前就用它把「已存在」挑出来，写进状态栏而不是静默覆盖。
+    Q_INVOKABLE QString checkModFileTarget(const QString& dirPath, const QString& filename,
+                                           qint64 expectedSize = 0,
+                                           const QString& sha1 = QString()) const;
     /// 按 versionId 取该版本主文件信息（url/filename/size/sha1）——一键安装前置用
     Q_INVOKABLE void fetchVersionFile(const QString& versionId);
     /// 2026-11-25 审计：CF 前置依赖的两个入口此前只存在于 ResourceBackend，
@@ -856,6 +870,8 @@ signals:
     void modFileDownloadFailed(int downloadId, const QString& errorDetail, const QString& displayName);
     /// 2026-08-15：用户主动取消文件下载（QML 弹"取消成功" toast）
     void modFileDownloadCancelled(int downloadId, const QString& displayName);
+    /// 2026-12-03：目标文件已存在，按「不覆盖」跳过（reason 是给用户看的整句说明）
+    void modFileDownloadSkipped(int downloadId, const QString& filePath, const QString& reason, const QString& displayName);
     /// 2026-08-15：版本级前置依赖（悬停 tooltip）
     void versionDependenciesResolved(const QString& versionId, const QVariantList& deps);
     void versionFileResolved(const QString& versionId, const QVariantMap& file);

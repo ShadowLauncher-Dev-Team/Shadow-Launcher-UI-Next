@@ -80,6 +80,12 @@ public:
     /// 下载源策略：true=官方源优先（maven/libraries 等资源按用户全局设置路由），
     /// false=BMCLAPI 镜像优先（默认）。Fabric/Forge 库下载与安装器主文件生效。
     void setPreferOfficial(bool v) { m_preferOfficial = v; }
+    /// 外部 Java 解析钩子（2026-12-03，配合多 Java）。
+    /// 参数是「本安装需要的最低 Java 主版本」，返回可用的 java.exe 绝对路径（空=没找到）。
+    /// 设置后 findJavaPath() 会**先**问它 —— 用户在「设置 → Java」里手动加/选的
+    /// 外部 Java 才可能在装 Forge/NeoForge/OptiFine 时被用上；不设置则维持原有
+    /// PATH → java_cache → 常见目录 的探测顺序（行为不变）。
+    void setJavaFinder(std::function<QString(int)> fn) { m_javaFinder = std::move(fn); }
     void fabricFinalize();  // Called after MC completes in parallel mode
 
 signals:
@@ -269,6 +275,7 @@ private:
     bool m_optifineUseOfficial = false;
     bool m_parallelMode = false;  // Fabric: don't auto-advance to write phase
     bool m_preferOfficial = false; // 下载源策略：true=官方 maven 优先（镜像兜底）
+    std::function<QString(int)> m_javaFinder;   // 外部 Java 解析钩子（多 Java；空=用内置探测）
 
     // Fabric library download state
     struct FabricLibTask {

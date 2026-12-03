@@ -8,7 +8,9 @@
 #include <QVariantList>
 #include <QVariantMap>
 #include <QVector>
+#include <QHash>
 #include <QTimer>
+#include <QMutex>
 
 namespace ShadowLauncher {
 
@@ -142,9 +144,30 @@ public:
     Q_INVOKABLE void selectJavaByIndex(int index);
     Q_INVOKABLE QVariantList persistedJavaList();
     Q_INVOKABLE QString findJavaForVersion(int requiredMajor, int maxMajor = 0);
+    /// 线程安全的「按主版本挑一个 Java」（给 ModLoaderInstaller 这类 worker 线程用）。
+    /// 只读一份加锁快照，**不**触发扫描、不发信号（从 worker 线程调 findJavaForVersion
+    /// 会启动扫描线程并 emit 信号，那是跨线程未定义行为）。
+    QString findJavaForMajorThreadSafe(int requiredMajor, int maxMajor = 0) const;
     // maxMajor>0 时限制在 [requiredMajor, maxMajor] 区间（老版本 Mixin 兼容上限）
     Q_INVOKABLE QString openJavaFileDialog();
     Q_INVOKABLE QString browseJava();          // QML alias
+
+    // ── 多 Java（2026-12-03）──────────────────────────────────────────────
+    // 手动添加的「外部 Java」是**一组**路径，不再是覆盖唯一路径：列表里选中/删除，
+    // 重启后仍在（QSettings 新键 java/userPaths，既有 java/path、java/list/*、
+    // java/removedPaths 语义一律不动，老用户配置照旧能读）。
+    /// 校验（文件 / 能读到主版本 / 64 位）→ 同 bin 目录去重 → 加入手动列表并切换过去。
+    /// 失败返回 false，原因在 lastJavaError()（同时进日志），绝不静默忽略。
+    Q_INVOKABLE bool addJavaPath(const QString& path);
+    /// 只从**手动列表**移除（扫描发现的项删不掉，下次扫描还会回来）；若移除的是当前
+    /// 正在使用的 Java → 回落到「自动选择」，绝不让 javaPath 指向不存在的文件。
+    Q_INVOKABLE bool removeJavaPath(const QString& path);
+    /// 按路径选中（QML 用这个而不是下标：列表被扫描刷新后下标可能位移，
+    /// 按路径选永远不会选到别的 Java）。返回是否选中成功。
+    Q_INVOKABLE bool selectJavaByPath(const QString& path);
+    Q_INVOKABLE bool isManualJavaPath(const QString& path) const;
+    /// 最近一次 add/remove/select 失败的本地化原因（成功或被取消时为空）
+    Q_INVOKABLE QString lastJavaError() const { return m_javaLastError; }
     void setMinecraftDir(const QString& dir);
     Q_INVOKABLE void setIsolationEnabled(bool enabled);
     Q_INVOKABLE void migrateVersionToIsolated(const QString& versionId);
@@ -303,9 +326,32 @@ private:
     void loadJavaList();
     void saveJavaList(const QVector<JavaInfo>& list);
     bool isPathInCandidateDir(const QString& binDir) const;
+    /// 在给定列表里按主版本挑一个 Java 的下标（-1 = 无）。匹配规则唯一实现。
+    static int pickJavaIndex(const QVector<JavaInfo>& list, int requiredMajor, int maxMajor);
+
+    // ── 多 Java：合并来源 + 下标一致性 ──
+    /// 扫描列表（m_scannedJavaList）与手动列表（m_javaUserPaths）合并成 m_cachedJavaList。
+    /// **唯一**的排序/去重入口：availableJavaList()、selectJavaByIndex()、
+    /// findJavaForVersion() 全部读 m_cachedJavaList，所以下标永远同序。
+    void rebuildJavaList();
+    /// 手动列表持久化（新键 java/userPaths，JSON 数组：path/version/major）
+    void loadJavaUserPaths();
+    void saveJavaUserPaths();
+    /// 被用户从列表里移除的 bin 目录（既有键 java/removedPaths）：findAllJava 会过滤掉。
+    /// 不写入的话，「删掉一条同时也能被扫描发现的 JDK」会在下一次扫描后原地复活。
+    void saveJavaRemovedPaths();
+    /// 路径归一化：绝对路径 + cleanPath + 统一小写比较用的 key（保留原始大小写用于显示）
+    static QString javaPathKey(const QString& path);
+    /// 把一条已校验过的 JavaInfo 记进手动列表（同 bin 目录去重，不落盘、不重建列表）
+    void addJavaPathInternal(const JavaInfo& info);
+    void setJavaLastError(const QString& err);
+    /// 当前 m_javaPath 是否仍可用；不可用则回落到「自动选择」（不钉任何一个具体 Java）
+    void ensureJavaPathValid();
 
     QVector<JavaInfo> findAllJava();
-    JavaInfo getJavaInfo(const QString& exePath);
+    /// 读 java -version 拿主版本。reason 非空时写入**本地化**的失败原因
+    /// （文件不在 / 不是 64 位 / 进程起不来 / 输出解析不到），供界面说明为什么拒绝。
+    JavaInfo getJavaInfo(const QString& exePath, QString* reason = nullptr);
     int parseMajorVersion(const QString& versionStr);
     bool tryAddJavaResult(const QString& exePath, QSet<QString>& seenBinDirs,
                           QVector<JavaInfo>& out);
@@ -367,7 +413,20 @@ private:
     QString m_postExitCommand;        // 退出后命令
 
     // Cache for Java scan results (expensive operation)
-    QVector<JavaInfo> m_cachedJavaList;
+    QVector<JavaInfo> m_cachedJavaList;      // 扫描 + 手动 合并后的**唯一**列表（UI 与匹配器都读它）
+    QVector<JavaInfo> m_scannedJavaList;     // 扫描发现的部分（与手动项分开存，重建时用）
+    // 手动添加的外部 Java（用户添加顺序，重启后保留）。带 version/major 是**故意的**：
+    // 启动时直接读回已知信息，不要为每条手动路径再起一次 `java -version`
+    // （每条 100~300ms，坏路径还要等 10s 超时，会把启动卡住）。
+    QVector<JavaInfo> m_javaUserPaths;
+    // findJavaForMajorThreadSafe() 的只读快照：worker 线程（加载器安装）不能用
+    // m_cachedJavaList —— 主线程扫描完成时会整块替换它，读写并发就是数据竞争。
+    mutable QMutex m_javaListMutex;
+    QString m_javaLastError;                 // 最近一次 Java 操作失败原因（给 QML 弹 toast）
+    // 「自动选择」是一条独立路线：javaPath 为空 = 启动时按版本需求匹配。
+    // 不能只靠 javaPath.isEmpty() 推导 —— 扫描完成后旧的兜底逻辑会 autoSelectJava()
+    // 把用户刚选的「自动」又钉成某个具体路径，重启/重扫后自动匹配就丢了。
+    bool m_javaAutoMode = false;
     bool m_javaCacheValid = false;
     bool m_javaScanning = false;
     QSet<QString> m_javaRemovedPaths;

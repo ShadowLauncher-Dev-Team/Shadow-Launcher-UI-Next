@@ -23,6 +23,8 @@
 #include "../utils/hash_utils.h"
 
 #include "shadow_backend.h"
+#include "settings_backend.h"   // attachJavaFinder 要 SettingsBackend 的完整定义
+#include <QCoreApplication>
 
 #include "userdata_backend.h"
 
@@ -6703,6 +6705,29 @@ bool VersionBackend::downloadPreferOfficial() const
     return (s == 1 || s == 2);
 }
 
+// ── 多 Java（2026-12-03）：把「用户在设置里选中的 Java」注入加载器安装器 ──
+// 加载器安装（Forge / NeoForge / OptiFine）以前只认 PATH / java_cache / 常见目录，
+// 用户在「设置 → Java」里手动加的外部 JDK 根本用不上 —— 那是单 Java 时代留下的
+// 隐藏约束。这里接一个只读钩子；找不到（或版本不够）时安装器仍走自己的探测链。
+static void attachJavaFinder(ModLoaderInstaller* ml, QObject* owner)
+{
+    // owner 是 VersionBackend 自己（不是 ShadowBackend）—— ShadowBackend 是它的 parent。
+    // 写成 qobject_cast<ShadowBackend*>(owner) 会永远返回 nullptr，钩子静默失效。
+    ShadowBackend* sb = qobject_cast<ShadowBackend*>(owner ? owner->parent() : nullptr);
+    if (!sb && QCoreApplication::instance()) {
+        // 兜底：parent 链被改动时（测试构造 / 未来重构）不静默失效 ——
+        // 全局只应有一个 ShadowBackend，按类型在根对象下找一次。
+        for (QObject* o : QCoreApplication::instance()->children())
+            if ((sb = qobject_cast<ShadowBackend*>(o))) break;
+    }
+    if (!sb) return;
+    SettingsBackend* st = sb->settings();
+    if (!st) return;
+    ml->setJavaFinder([st](int minMajor) -> QString {
+        return st->findJavaForMajorThreadSafe(minMajor);
+    });
+}
+
 ModLoaderInstaller* VersionBackend::createLoaderInstaller(const QString& installId)
 {
     destroyLoaderInstaller(installId);
@@ -6718,6 +6743,7 @@ ModLoaderInstaller* VersionBackend::createLoaderInstaller(const QString& install
         SourcePolicy::RequestClass::LoaderArtifact,
         DownloadSourcePolicy::PreferOfficial,
         DownloadSourcePolicy::PreferOfficial).preferOfficial);
+    attachJavaFinder(ml, this);
 
     // --- progressChanged: step-level progress ---
     connect(ml, &ModLoaderInstaller::progressChanged, this,
@@ -9432,6 +9458,7 @@ MergedInstallContext* VersionBackend::createMergedContext(const QString& install
         SourcePolicy::RequestClass::LoaderArtifact,
         DownloadSourcePolicy::PreferOfficial,
         DownloadSourcePolicy::PreferOfficial).preferOfficial);
+    attachJavaFinder(ctx->installer, this);
 
     // ── Signal connections for merged context installers ──
 

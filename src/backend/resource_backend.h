@@ -105,9 +105,15 @@ public:
     Q_INVOKABLE void resumeModFileDownload(int downloadId);
     Q_INVOKABLE void retryModFileDownload(int downloadId);
     /// 2026-08-15：版本级前置依赖（详情页悬停 tooltip）
-    Q_INVOKABLE void fetchVersionDependencies(const QString& slug, const QString& versionId);
+    Q_INVOKABLE void fetchVersionDependencies(const QString& slug, const QString& versionId,
+                                              const QString& targetGameVersion = QString(),
+                                              const QString& targetLoader = QString());
     /// 按 versionId 取该版本主文件（一键安装前置）
     Q_INVOKABLE void fetchVersionFile(const QString& versionId);
+    /// 落盘前目标文件查重（2026-12-03）：""/"same"/"conflict"/"unverified"
+    Q_INVOKABLE QString checkModFileTarget(const QString& dirPath, const QString& filename,
+                                           qint64 expectedSize = 0,
+                                           const QString& sha1 = QString()) const;
     /// 汉化：英文名 → 中文名（查汉化表；无中文或与英文相同则返回空串，供 QML 用）
     Q_INVOKABLE QString resolveModZh(const QString& title) const;
 
@@ -140,6 +146,8 @@ signals:
     void modFileDownloadProgress(int downloadId, qint64 received, qint64 total, qint64 speed);
     void modFileDownloadFinished(int downloadId, bool success, const QString& filePath, const QString& displayName);
     void modFileDownloadFailed(int downloadId, const QString& errorDetail, const QString& displayName);
+    /// 2026-12-03：目标文件已存在，按「不覆盖」跳过（reason 是给用户看的整句说明）
+    void modFileDownloadSkipped(int downloadId, const QString& filePath, const QString& reason, const QString& displayName);
     /// 2026-08-15：用户主动取消文件下载（转发自 ModManager）
     void modFileDownloadCancelled(int downloadId, const QString& displayName);
     /// 2026-08-15：版本级前置依赖（悬停 tooltip）

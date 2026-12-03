@@ -1991,6 +1991,57 @@
         <source>回到最新</source>
         <translation>Back to latest</translation>
     </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="121"/>
+        <source>已存在，跳过 %1</source>
+        <translation>Already present, skipped: %1</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="121"/>
+        <source>已存在，跳过</source>
+        <translation>Already present, skipped</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="1"/>
+        <source>文件已存在，已跳过</source>
+        <translation>File already exists, skipped</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="797"/>
+        <source>%1 个文件在目标目录已存在，已跳过（未覆盖）：%2</source>
+        <translation>%1 file(s) already exist in the target folder and were skipped (not overwritten): %2</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="780"/>
+        <source>跳过已存在 %1 个</source>
+        <translation>skipped %1 existing</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="782"/>
+        <source>合并重复项 %1 个</source>
+        <translation>merged %1 duplicate item(s)</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="735"/>
+        <source>已存在，内容一致</source>
+        <translation>already present, contents match</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="736"/>
+        <source>已存在同名文件但内容不同</source>
+        <translation>a same-named file exists but differs</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="737"/>
+        <source>已存在同名文件，无法核对内容</source>
+        <translation>a same-named file exists and cannot be verified</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/ResourceDetailPage.qml" line="741"/>
+        <source>%1：%2，已跳过</source>
+        <translation>%1: %2, skipped</translation>
+    </message>
+
 </context>
 <context>
     <name>ResourcePage</name>

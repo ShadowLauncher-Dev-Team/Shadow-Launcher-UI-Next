@@ -596,6 +596,38 @@ int main(int argc, char *argv[])
                           .arg(introEnabled ? QStringLiteral("true") : QStringLiteral("false"))
                           .arg(app.arguments().contains(QStringLiteral("--no-intro")) ? 1 : 0)
                           .arg(app.arguments().contains(QStringLiteral("--screenshot")) ? 1 : 0);
+    // ── 置顶/穿透自检（--ui-splash-hold[=ms]）──
+    // 封面窗只存在 1.4~1.8s，人工根本来不及"点别的窗口"验证它挡不挡人。
+    // 这个钩子把同一张画面单独留在屏幕上（不加载 QML、不碰用户数据、不写任何文件），
+    // 实测判据：显示期间点它后面的程序，能点过去、能正常拖动，才算不挡人。
+    //
+    // 必须放在 introEnabled 分支**之外**：--no-intro 时它也要能跑 ——
+    // 这正是"想复现就得先开启动画"的自测，等于把验证门槛藏在设置后面。
+    int splashHoldMs = 0;
+    for (const QString& s : app.arguments()) {
+        if (!s.startsWith(QStringLiteral("--ui-splash-hold"))) continue;
+        const int eq = s.indexOf(QLatin1Char('='));
+        bool ok = false;
+        const int v = (eq >= 0) ? s.mid(eq + 1).toInt(&ok) : 0;
+        splashHoldMs = (ok && v > 0) ? v : 15000;
+    }
+    if (splashHoldMs > 0) {
+        SplashWindow* probe = new SplashWindow();
+        probe->fadeInAndShow(120);
+        // 自检要如实报告**实际**的窗口标志，而不是我想让它是什么样。
+        const Qt::WindowFlags f = probe->windowFlags();
+        fprintf(stdout, "[splash-hold] 显示 %d ms  置顶=%d  输入穿透=%d  鼠标穿透=%d\n",
+                splashHoldMs,
+                int(f.testFlag(Qt::WindowStaysOnTopHint)),
+                int(f.testFlag(Qt::WindowTransparentForInput)),
+                int(probe->testAttribute(Qt::WA_TransparentForMouseEvents)));
+        fflush(stdout);
+        QTimer::singleShot(splashHoldMs, &app, [probe]() { if (probe) probe->close(); });
+        // 让这张窗真正上屏（否则紧跟着的 backend/QML 同步加载会让它直到结尾才出现）
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 100);
+        probe->repaint();
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 30);
+    }
     SplashWindow *splash = nullptr;
     if (introEnabled) {
         splash = new SplashWindow();
@@ -619,6 +651,38 @@ int main(int argc, char *argv[])
     }
     ShadowBackend* backend = new ShadowBackend(&app);
     checkpoint(QStringLiteral("ShadowBackend constructed"));
+
+    // ── 拖入识别自检（--selftest-drop <路径>）────────────────────────────────
+    // 拖入分类是"开压缩包看结构"的黑箱，改判据后不能只靠读代码断言。
+    // 用法：ShadowLauncher.exe --selftest-drop "D:/x.jar" [--selftest-drop-yaml 其它路径]
+    // 有 --selftest-drop-yaml 时每行一个路径。结果走 stdout（qInfo 会进
+    // OutputDebugStringA，控制台看不到），不进 UI、不碰任何用户文件。
+    {
+        QStringList dropTestPaths;
+        const QStringList args = app.arguments();
+        for (int i = 0; i < args.size(); ++i) {
+            if (args[i] == QStringLiteral("--selftest-drop") && i + 1 < args.size())
+                dropTestPaths << args[i + 1];
+            else if (args[i] == QStringLiteral("--selftest-drop-yaml") && i + 1 < args.size()) {
+                QFile listFile(args[i + 1]);
+                if (listFile.open(QIODevice::ReadOnly | QIODevice::Text)) {
+                    const QString body = QString::fromUtf8(listFile.readAll());
+                    for (const QString& line : body.split(QLatin1Char('\n'), Qt::SkipEmptyParts)) {
+                        const QString p = line.trimmed();
+                        if (!p.isEmpty()) dropTestPaths << p;
+                    }
+                }
+            }
+        }
+        if (!dropTestPaths.isEmpty()) {
+            for (const QString& p : dropTestPaths) {
+                const QString kind = backend->classifyDroppedTarget(p);
+                fprintf(stdout, "[selftest-drop] %s -> %s\n", qPrintable(kind), qPrintable(p));
+            }
+            fflush(stdout);
+            return 0;
+        }
+    }
 
     // ── 设置自检（--ui-selftest-settings）────────────────────────────────────
     // 一次性跑设置项的边界 / 拒绝断言，结果打进日志。
