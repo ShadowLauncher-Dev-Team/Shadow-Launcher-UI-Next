@@ -259,6 +259,9 @@ void SettingsBackend::loadSettings()
     // 白色方案暂时下线（影：切过去发现大量不适配）。旧配置里如果是 light，这里直接归一到 dark，
     // 否则界面会停在白色但设置页只剩黑色卡，看起来像坏了。
     if (!kEnableLightScheme) m_colorScheme = QStringLiteral("dark");
+    // 全局动画速度倍率：老版本没有这个键 → 1.0（= 一直以来的动效节奏）。
+    // 外部写入/损坏数据也要过一遍夹紧，否则 0 会让循环动效静止、负数会被 Qt 当成默认时长。
+    m_animSpeed = qBound(0.25, s.value(QStringLiteral("appearance/animSpeed"), 1.0).toDouble(), 3.0);
 
     // Auto-language mode
     m_autoLangMode = qBound(0, s.value(QStringLiteral("general/autoLangMode"), 1).toInt(), 2);
@@ -293,6 +296,8 @@ void SettingsBackend::loadSettings()
     // 用户看到的并发数从来不是引擎真正用的那个。
     m_maxDownloadThreads = qBound(1, s.value(QStringLiteral("download/threadLimit"), kMaxDownloadConcurrency).toInt(),
                                   kMaxDownloadConcurrency);
+    // 下载资源后是否自动跳到进度页：默认开（不写这个键的老配置仍走原行为）
+    m_autoSwitchToProgress = s.value(QStringLiteral("download/autoSwitchToProgress"), true).toBool();
 
     // ── 一次性迁移（regionPolicyV1）──
     // 老版本把「官方优先(1)」写死成默认并存进了注册表，也把线程数写死成 16。
@@ -361,6 +366,7 @@ void SettingsBackend::saveSettings()
     // 但读的时候还认一次（迁移），所以老用户升级后自定义图不会丢。
     saveBgLibraryTo(s);
     s.setValue(QStringLiteral("appearance/scheme"), m_colorScheme);
+    s.setValue(QStringLiteral("appearance/animSpeed"), m_animSpeed);
 
     // Auto-language mode
     s.setValue(QStringLiteral("general/autoLangMode"), m_autoLangMode);
@@ -370,6 +376,7 @@ void SettingsBackend::saveSettings()
     s.setValue(QStringLiteral("download/listSource"), m_listDownloadSource);
     s.setValue(QStringLiteral("download/threadLimit"), m_maxDownloadThreads);
     s.setValue(QStringLiteral("download/speedLimitMB"), m_downloadSpeedLimitMB);
+    s.setValue(QStringLiteral("download/autoSwitchToProgress"), m_autoSwitchToProgress);
 
     // ── 启动细节（低垂果实批，2026-08-08）──
     s.setValue(QStringLiteral("launch/gcMode"), m_gcMode);
@@ -2486,6 +2493,18 @@ void SettingsBackend::setColorScheme(const QString& scheme)
     saveSettings();
     emit colorSchemeChanged();
     qCInfo(logUI) << QStringLiteral("[外观] 配色方案 = %1").arg(m_colorScheme);
+}
+
+void SettingsBackend::setAnimSpeed(qreal speed)
+{
+    // 单一入口夹紧：QML 滑块、外部脚本、旧配置都从这里过。
+    // 0.25 下限的理由见头文件：0 会让 shimmer / 不确定进度条静止成一张图。
+    const qreal next = qBound(0.25, speed, 3.0);
+    if (qFuzzyCompare(m_animSpeed, next)) return;
+    m_animSpeed = next;
+    saveSettings();
+    emit animSpeedChanged();
+    qCInfo(logUI) << QStringLiteral("[外观] 动画速度 = %1x").arg(m_animSpeed);
 }
 
 } // namespace ShadowLauncher

@@ -2560,6 +2560,22 @@
         <source>支持 PNG / JPG / WEBP / BMP。图片会被复制到启动器数据目录，删除或移动原文件不会影响显示。</source>
         <translation>支援 PNG / JPG / WEBP / BMP。圖片會被複製到啟動器資料目錄，刪除或移動原始檔案不會影響顯示。</translation>
     </message>
+    <message>
+        <source>动效</source>
+        <translation>動效</translation>
+    </message>
+    <message>
+        <source>动画速度</source>
+        <translation>動畫速度</translation>
+    </message>
+    <message>
+        <source>调节启动器里全部过渡、展开与入场动画的快慢（含启动动画）：调大更快，调小更慢。改动只影响之后开始的动画，正在播放的那一段会按原速走完。</source>
+        <translation>調節啟動器裡全部過渡、展開與入場動畫的快慢（含啟動動畫）：調大更快，調小更慢。改動只影響之後開始的動畫，正在播放的那一段會按原速走完。</translation>
+    </message>
+    <message>
+        <source>动画速度已恢复默认</source>
+        <translation>動畫速度已恢復預設</translation>
+    </message>
 </context>
 <context>
     <name>SetDownloadPane</name>
@@ -2660,6 +2676,21 @@
         <location filename="../ui/pages/SetDownloadPane.qml" line="134"/>
         <source>不限速</source>
         <translation>不限速</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/SetDownloadPane.qml" line="141"/>
+        <source>下载后行为</source>
+        <translation>下載後行為</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/SetDownloadPane.qml" line="146"/>
+        <source>下载资源时自动切换到进度页</source>
+        <translation>下載資源時自動切換到進度頁</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/SetDownloadPane.qml" line="147"/>
+        <source>打开：点了下载就跳到进度页（默认）。关闭：停在当前页面，可在侧栏「下载进度」里查看</source>
+        <translation>開啟：撳下載就跳到進度頁（預設）。關閉：留在目前頁面，可喺側欄「下載進度」查看</translation>
     </message>
 </context>
 <context>

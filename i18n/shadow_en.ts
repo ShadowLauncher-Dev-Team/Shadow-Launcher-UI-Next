@@ -2560,6 +2560,22 @@
         <source>支持 PNG / JPG / WEBP / BMP。图片会被复制到启动器数据目录，删除或移动原文件不会影响显示。</source>
         <translation>Supports PNG / JPG / WEBP / BMP. Images are copied into the launcher&apos;s data folder, so deleting or moving the original file will not affect display.</translation>
     </message>
+    <message>
+        <source>动效</source>
+        <translation>Motion</translation>
+    </message>
+    <message>
+        <source>动画速度</source>
+        <translation>Animation speed</translation>
+    </message>
+    <message>
+        <source>调节启动器里全部过渡、展开与入场动画的快慢（含启动动画）：调大更快，调小更慢。改动只影响之后开始的动画，正在播放的那一段会按原速走完。</source>
+        <translation>Adjusts how fast every transition, expand and entrance animation in the launcher plays (including the startup animation): higher is faster, lower is slower. Changes apply to animations that start afterwards; one already playing finishes at its current speed.</translation>
+    </message>
+    <message>
+        <source>动画速度已恢复默认</source>
+        <translation>Animation speed restored to default</translation>
+    </message>
 </context>
 <context>
     <name>SetDownloadPane</name>
@@ -2660,6 +2676,21 @@
         <location filename="../ui/pages/SetDownloadPane.qml" line="134"/>
         <source>不限速</source>
         <translation>No limit</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/SetDownloadPane.qml" line="141"/>
+        <source>下载后行为</source>
+        <translation>After downloading</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/SetDownloadPane.qml" line="146"/>
+        <source>下载资源时自动切换到进度页</source>
+        <translation>Switch to the progress page when downloading a resource</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/SetDownloadPane.qml" line="147"/>
+        <source>打开：点了下载就跳到进度页（默认）。关闭：停在当前页面，可在侧栏「下载进度」里查看</source>
+        <translation>On: start a download and jump to the progress page (default). Off: stay on the current page; the transfer still runs and is available under "Download progress" in the sidebar.</translation>
     </message>
 </context>
 <context>

@@ -138,6 +138,22 @@ Item {
                     }
                 }
             }
+
+            SetGroup {
+                width: parent.width
+                title: qsTr("下载后行为")
+
+                SetRow {
+                    width: parent.width
+                    divider: false
+                    label: qsTr("下载资源时自动切换到进度页")
+                    desc: qsTr("打开：点了下载就跳到进度页（默认）。关闭：停在当前页面，可在侧栏「下载进度」里查看")
+                    SSwitch {
+                        checked: pane.s ? pane.s.autoSwitchToProgress : true
+                        onToggled: (c) => { if (pane.s) pane.s.autoSwitchToProgress = c }
+                    }
+                }
+            }
         }
     }
 }

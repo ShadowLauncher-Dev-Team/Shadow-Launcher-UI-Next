@@ -18,6 +18,29 @@ Item {
 
     readonly property var b: (typeof backend !== "undefined") ? backend : null
     readonly property string scheme: (pane.b && pane.b.colorScheme) ? pane.b.colorScheme : "dark"
+
+    // ── 全局动画速度（速度倍率，1.0 = 原速，越大越快）──
+    // 三处写值顺序不能反：先改本地态（滑块/百分比跟着动）→ 再写 Theme（全 ui/ 立即预览）
+    // → 最后防抖写后端（落 QSettings）。Theme 与后端之间没有第二个真源：
+    // 启动时 StageShell 从后端镜像进 Theme，这里只负责「用户正在拖」这半程。
+    property real animSpeed: 1.0
+    property real _lastAnimPushMs: 0
+
+    function setAnimSpeed(v) {
+        const nv = Math.max(0.25, Math.min(3.0, v))
+        pane.animSpeed = nv
+        Theme.animSpeed = nv
+        // saveSettings() 每次写全量 QSettings，拖动时不能每次都落盘：
+        // 距上次落盘 ≥120ms 就立即写，否则交给 animPush 兜底（保证最后一次一定写）。
+        const now = Date.now()
+        if (now - pane._lastAnimPushMs >= 120) {
+            pane._lastAnimPushMs = now
+            if (pane.b) pane.b.setAnimSpeed(nv)
+        } else {
+            animPush.restart()
+        }
+    }
+
     // 图库变化计数：bgPresets() 是普通函数调用（没有 NOTIFY 属性），
     // 不靠这个计数的话，切换背景后卡片的选中态不会刷新。
     property int bgRev: 0
@@ -47,6 +70,24 @@ Item {
     property real viewCx: 0.5
     property real viewCy: 0.5
 
+    // 动画速度的兜底落盘：拖动中的最后一次修改如果落在 120ms 窗口里，由它补写。
+    Timer {
+        id: animPush
+        interval: 120
+        onTriggered: {
+            if (!pane.b) return
+            pane._lastAnimPushMs = Date.now()
+            pane.b.setAnimSpeed(pane.animSpeed)
+        }
+    }
+
+    // 关掉设置页时把还没落盘的速度补上（否则「拖完立刻关」会丢最后一段）
+    Component.onDestruction: {
+        if (!pane.b) return
+        if (!animPush.running && Math.abs(pane.animSpeed - pane.b.animSpeed) > 0.0001)
+            pane.b.setAnimSpeed(pane.animSpeed)
+    }
+
     // ── 取景框必须和「启动页内容区」同比例 ──────────────────────
     // 之前预览是 2.2:1 的宽条，而启动页内容区约 1.24:1 —— 在宽条里挪到边的位置，
     // 启动页上根本看不到，等于选不准（用户实测）。这里按真实窗口算比例：
@@ -71,6 +112,7 @@ Item {
         pane.viewZoom = pane.b.bgZoom !== undefined ? pane.b.bgZoom : 1.0
         pane.viewCx = pane.b.cropX !== undefined ? pane.b.cropX : 0.5
         pane.viewCy = pane.b.cropY !== undefined ? pane.b.cropY : 0.5
+        pane.animSpeed = pane.b.animSpeed !== undefined ? pane.b.animSpeed : 1.0
     }
 
     Component.onCompleted: pane.syncFromBackend()
@@ -83,6 +125,15 @@ Item {
         // 这个信号一次操作只发一次，重建代价可以接受。
         function onBgLibraryChanged() {
             pane.bgRev++
+        }
+
+        // 动画速度被外部改动（恢复默认 / 落盘后回写）时，滑块与本地态跟上。
+        // 拖动期间后端回写的值与本地一致，因此不会打架。
+        function onAnimSpeedChanged() {
+            if (!pane.b) return
+            pane.animSpeed = pane.b.animSpeed
+            // SSlider 一旦被用户拖过就断了 value 的绑定，这里显式回位
+            animSlider.value = Math.round(pane.animSpeed * 100)
         }
 
         // 取景变化（拖动 / 滚轮 / 重置取景）：**绝不**重建缩略图。
@@ -273,6 +324,61 @@ Item {
                                         if (pane.toast) pane.toast.show(qsTr("已切换到「%1」配色").arg(modelData.name), 1800)
                                     }
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ── 动效 ──────────────────────────────────────────
+            // 全局动画速度：写 Theme.animSpeed 立即预览，写后端才落盘。
+            // 时间线：滑块 onMoved → setAnimSpeed()（夹紧 + 写 Theme + 起防抖）
+            //         → 120ms 后 b.setAnimSpeed() 落 QSettings → 信号回来时值相同，不抖。
+            SetGroup {
+                width: parent.width
+                title: qsTr("动效")
+                opacity: pane.solo ? 0 : 1
+                Behavior on opacity { NumberAnimation { duration: Theme.durBase; easing.type: Theme.easeStandard } }
+                enabled: !pane.solo
+
+                SetStack {
+                    width: parent.width
+                    label: qsTr("动画速度")
+                    desc: qsTr("调节启动器里全部过渡、展开与入场动画的快慢（含启动动画）：调大更快，调小更慢。改动只影响之后开始的动画，正在播放的那一段会按原速走完。")
+                    divider: false
+
+                    Row {
+                        width: parent.width
+                        spacing: 14
+
+                        SSlider {
+                            id: animSlider
+                            width: Math.max(200, parent.width - 300)
+                            from: 25
+                            to: 300
+                            step: 5
+                            value: Math.round(pane.animSpeed * 100)
+                            onMoved: (v) => pane.setAnimSpeed(v / 100.0)
+                        }
+
+                        Text {
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: Math.round(pane.animSpeed * 100) + "%"
+                            color: Theme.fg3
+                            font.family: Theme.fontFamily
+                            font.pixelSize: 12
+                        }
+
+                        SButton {
+                            kind: 1
+                            radius: 2
+                            height: 30
+                            text: qsTr("恢复默认")
+                            onClicked: {
+                                pane.setAnimSpeed(1.0)
+                                // SSlider 内部写值会打断外层绑定，重置后必须手动回位
+                                animSlider.value = 100
+                                if (pane.toast) pane.toast.show(qsTr("动画速度已恢复默认"), 1600)
                             }
                         }
                     }

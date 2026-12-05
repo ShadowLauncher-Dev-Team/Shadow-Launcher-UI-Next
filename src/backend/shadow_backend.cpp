@@ -491,6 +491,8 @@ ShadowBackend::ShadowBackend(QObject* parent)
             this, &ShadowBackend::bgLibraryChanged);
     connect(m_settings, &SettingsBackend::colorSchemeChanged,
             this, &ShadowBackend::colorSchemeChanged);
+    connect(m_settings, &SettingsBackend::animSpeedChanged,
+            this, &ShadowBackend::animSpeedChanged);
     connect(m_settings, &SettingsBackend::logMessage,
             this, &ShadowBackend::logMessage);
 
@@ -1345,6 +1347,8 @@ void ShadowBackend::restoreDefaultBg() { m_settings->restoreDefaultBg(); }
 void ShadowBackend::resetBgView() { m_settings->resetBgView(); }
 QString ShadowBackend::colorScheme() const { return m_settings->colorScheme(); }
 void ShadowBackend::setColorScheme(const QString& scheme) { m_settings->setColorScheme(scheme); }
+qreal ShadowBackend::animSpeed() const { return m_settings->animSpeed(); }
+void ShadowBackend::setAnimSpeed(qreal speed) { m_settings->setAnimSpeed(speed); }
 
 QString ShadowBackend::pickBackgroundImage() {
     // 支持动图：gif 走 QML 的 AnimatedImage（Qt 自带 qgif 插件，无需额外依赖）。
@@ -2547,6 +2551,11 @@ QString ShadowBackend::pickFolder(const QString &initialDir) {
         start = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
     return QFileDialog::getExistingDirectory(nullptr, tr("选择保存文件夹"), start,
         QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
+}
+
+bool ShadowBackend::dirExists(const QString &path) const
+{
+    return !path.isEmpty() && QDir(path).exists();
 }
 
 QString ShadowBackend::resolveIconUrl(const QString &url)

@@ -18,6 +18,14 @@ Item {
     readonly property string colorScheme: (root.b && root.b.colorScheme) ? root.b.colorScheme : "dark"
     onColorSchemeChanged: Theme.scheme = root.colorScheme
 
+    // ── 全局动画速度：后端真源（appearance/animSpeed）→ Theme.animSpeed 镜像 ──
+    // 语义是**速度倍率**：1.0 = 原速，越大越快（Theme 内部再换算成时长）。
+    // Theme 的 9 个时长令牌都是这个倍率的派生绑定，所以这里赋一次值，
+    // 全 ui/ 的 duration 就都换算了（包括启动动画 StartupIntro —— 壳先于它创建）。
+    // 夹紧由后端 setAnimSpeed 与 Theme.animDurK 双保险，这里不做二次判断。
+    readonly property real animSpeed: (root.b && root.b.animSpeed !== undefined) ? root.b.animSpeed : 1.0
+    onAnimSpeedChanged: Theme.animSpeed = root.animSpeed
+
     // ══ 全局拖入分发 ══════════════════════════════════════════════
     // 拖进启动器的东西可能是整合包 / Mod / 资源包 / 光影包 / 存档 / authlib 链接。
     // 只看扩展名会错（.zip 有四种可能），所以一律交给后端打开压缩包看结构，
@@ -477,6 +485,9 @@ Item {
     Component.onCompleted: {
         // 配色方案：后端是唯一真源，启动时先同步一次
         Theme.scheme = root.colorScheme
+        // 动画速度同理：onAnimSpeedChanged 不会为「初始绑定求值」触发，
+        // 不在这里赋一次，用户上次设的 2.0x 要等到下次改设置才生效。
+        Theme.animSpeed = root.animSpeed
         if (Qt.application.arguments.indexOf("--ui-versions") >= 0) root.versionsOpen = true
         // 版本设置预览：--ui-settings [versionId]（截图/验收用；不给 id 就用当前选中版本）
         var si = Qt.application.arguments.indexOf("--ui-settings")
@@ -1110,6 +1121,14 @@ Item {
             toast: toastHost
             fileDl: root.fileDl
             onDownloadsStarted: {
+                // 设置 → 下载 →「下载资源时自动切换到进度页」，默认开。
+                // 关掉时**什么都不做**：下载已经提交给后端在跑，用户留在详情页，
+                // 想看得自己从侧栏进「下载进度」。别在这里偷偷跳一半（例如只关详情页
+                // 却不打开进度页），那会让人以为下载没开始。
+                var autoJump = true
+                if (root.b && root.b.settings && root.b.settings())
+                    autoJump = root.b.settings().autoSwitchToProgress
+                if (!autoJump) return
                 // 下载已经在跑，直接把用户送到能看到它的地方
                 root.resDetailOpen = false
                 root.progressOpen = true

@@ -827,6 +827,26 @@ int main(int argc, char *argv[])
             st->setLanguageIndex(langBefore);
         }
 
+        // T9：全局动画速度倍率的夹紧与持久化（2026-12-05）
+        // 语义是**速度**倍率（越大越快）：0 会让时长变成无穷大、循环动效卡住，
+        // 所以下限是 0.25（最慢 4 倍时长），上限 3.0（最快 1/3 时长）。
+        // 两条边界都必须夹住，且要真落进 QSettings。
+        {
+            st->setAnimSpeed(0.1);
+            report(QStringLiteral("T9 animSpeed 下限"),
+                   QStringLiteral("0.25"), QString::number(st->animSpeed()));
+            st->setAnimSpeed(9.0);
+            report(QStringLiteral("T9 animSpeed 上限"),
+                   QStringLiteral("3"), QString::number(st->animSpeed()));
+            st->setAnimSpeed(1.5);
+            report(QStringLiteral("T9 animSpeed 正常值"),
+                   QStringLiteral("1.5"), QString::number(st->animSpeed()));
+            const QVariant persisted = QSettings().value(QStringLiteral("appearance/animSpeed"));
+            report(QStringLiteral("T9 animSpeed 已落盘"),
+                   QStringLiteral("1.5"), QString::number(persisted.toDouble()));
+            st->setAnimSpeed(1.0);
+        }
+
         // 还原：写回快照里的每个键，并删掉自测新增的键
         // （如 __selftest__ 版本级优先级）。
         for (auto it = selftestSaved.constBegin(); it != selftestSaved.constEnd(); ++it)

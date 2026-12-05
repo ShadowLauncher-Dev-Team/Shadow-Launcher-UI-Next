@@ -670,7 +670,7 @@ Item {
         page.planTotal = jobs.length
         var dir = page.autoTargetDir.length > 0
                   ? page.autoTargetDir
-                  : (page.b ? page.b.pickFolder(page.lastDir) : "")
+                  : (page.b ? page.b.pickFolder(page.downloadStartDir()) : "")
         if (dir.length === 0) { page.planJobs = []; page.status = qsTr("已取消"); return }
         page.batchMode = true
         page.targetDir = dir
@@ -755,8 +755,13 @@ Item {
         }
         page.pendingJob = j
         page.dialogBusy = true
+        // 「另存为」也必须落在游戏目录里，不能停在系统下载文件夹。
+        // currentFolder 决定对话框**打开在哪个目录**，selectedFile 只负责预填文件名；
+        // 两个都要设 —— 只设 selectedFile 时若它指向不存在的目录，对话框会退到默认位置。
+        var startDir = page.downloadStartDir()
+        if (startDir.length > 0) saveDialog.currentFolder = page.dirUrl(startDir)
         // 预填文件名：selectedFile 可写（Qt 6.8 FileDialog 暴露 setSelectedFile）
-        saveDialog.selectedFile = "file:///" + (page.lastDir.length > 0 ? page.lastDir + "/" : "") + j.filename
+        saveDialog.selectedFile = page.dirUrl(startDir.length > 0 ? startDir + "/" + j.filename : j.filename)
         saveDialog.open()
     }
 
@@ -802,6 +807,34 @@ Item {
     }
 
     property string lastDir: ""
+    // ── 对话框起始目录 ──
+    // 下载 Mod / 光影 / 资源包 / 数据包时，"另存为"和"选择文件夹"都从这里开始：
+    //   1) 本会话上一次选过的目录（连续下多个资源不用反复导航）
+    //   2) <gameDir>/versions/<当前选中实例>（存在时；实例的 mods/ 等就在它下面）
+    //   3) <gameDir>/versions
+    //   4) 都不成立 → 空串，交给后端退回系统默认（保持老行为，不硬造路径）
+    // 老实现把 lastDir 直接递给 pickFolder，而 lastDir 初值是空串 → 后端退到"下载"文件夹，
+    // 于是每次都要从系统下载目录一路点回游戏目录（用户报的就是这个）。
+    function downloadStartDir() {
+        if (page.lastDir.length > 0) return page.lastDir
+        if (!page.b) return ""
+        var gd = String(page.b.gameDir || "").replace(/[\\/]+$/, "")
+        if (gd.length === 0) return ""
+        var vroot = gd + "/versions"
+        var vid = String(page.b.selectedVersion || "")
+        if (vid.length > 0) {
+            var perVersion = vroot + "/" + vid
+            if (page.b.dirExists(perVersion)) return perVersion
+        }
+        if (page.b.dirExists(vroot)) return vroot
+        return gd
+    }
+    // 目录 → file:// URL。反斜杠必须先转斜杠，否则 FileDialog 认不出来。
+    function dirUrl(p) {
+        var s = String(p || "").replace(/\\/g, "/")
+        if (s.length === 0) return ""
+        return s.charAt(1) === ":" ? "file:///" + s : "file://" + s
+    }
     // 验收用：给定时 installAll 不弹原生「选择文件夹」，直接下到这里。
     // 原生 QFileDialog 自动化点不动，Batch 下载（模组 + 前置）此前一直没法端到端回归。
     property string autoTargetDir: ""

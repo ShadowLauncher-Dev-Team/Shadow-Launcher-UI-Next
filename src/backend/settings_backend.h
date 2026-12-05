@@ -36,10 +36,17 @@ class SettingsBackend : public QObject {
     Q_PROPERTY(qreal bgZoom READ bgZoom WRITE setBgZoom NOTIFY customBgChanged)
     // 配色方案："dark"（黑，默认）/ "light"（白）
     Q_PROPERTY(QString colorScheme READ colorScheme WRITE setColorScheme NOTIFY colorSchemeChanged)
+    // 全局动画速度倍率（2026-12-05）：1.0 = 原速，**越大越快**（0.25~3.0）。
+    // 真源在这里（QSettings appearance/animSpeed），QML 侧 Theme.animSpeed 只是镜像，
+    // 由它再换算成时长（时长 = 基准 ÷ 速度），所以别在别处再乘一遍。
+    Q_PROPERTY(qreal animSpeed READ animSpeed WRITE setAnimSpeed NOTIFY animSpeedChanged)
     Q_PROPERTY(int fileDownloadSource READ fileDownloadSource WRITE setFileDownloadSource NOTIFY downloadSettingsChanged)
     Q_PROPERTY(int listDownloadSource READ listDownloadSource WRITE setListDownloadSource NOTIFY downloadSettingsChanged)
     Q_PROPERTY(int maxDownloadThreads READ maxDownloadThreads WRITE setMaxDownloadThreads NOTIFY downloadSettingsChanged)
     Q_PROPERTY(double downloadSpeedLimitMB READ downloadSpeedLimitMB WRITE setDownloadSpeedLimitMB NOTIFY downloadSettingsChanged)
+    // 下载完一个资源后是否自动切到「下载进度」页。默认开（= 启动器一直以来的行为）；
+    // 关掉后停在当前页，进度照样在跑，用户自己从侧栏进进度页看。
+    Q_PROPERTY(bool autoSwitchToProgress READ autoSwitchToProgress WRITE setAutoSwitchToProgress NOTIFY downloadSettingsChanged)
     Q_PROPERTY(int autoLangMode READ autoLangMode WRITE setAutoLangMode NOTIFY autoLangModeChanged)
     // 游戏目录（只读）：设置页「高级」要显示绝对路径
     Q_PROPERTY(QString gameDir READ gameDir NOTIFY gameDirChanged)
@@ -256,6 +263,13 @@ public:
     QString colorScheme() const { return m_colorScheme; }
     void setColorScheme(const QString& scheme);
 
+    // ── 全局动画速度 ─────────────────────────────────────────
+    // 速度倍率：1.0 = 原速，越大越快。夹紧在 [0.25, 3.0]：
+    //   0 会让时长变成无穷大（循环动效直接卡住），所以「完全停掉」不作为一档；
+    //   下限 0.25 = 最慢 4 倍时长，上限 3.0 = 最快 1/3 时长。
+    qreal animSpeed() const { return m_animSpeed; }
+    void setAnimSpeed(qreal speed);
+
     // ── Auto-language mode ──
     int autoLangMode() const { return m_autoLangMode; }
     // Returns combo box index for QML (mode → idx mapping: 0→2, 1→0, 2→1)
@@ -280,6 +294,13 @@ public:
     // 限速：<=0 一律表示不限速（-1）。
     // 旧实现用 v<0，导致 UI 拖到 0 想表示"不限速"时被夹成 0.1MB/s（几乎断网）。
     void setDownloadSpeedLimitMB(double v) { m_downloadSpeedLimitMB = (v <= 0) ? -1.0 : qBound(0.1, v, 20.0); saveSettings(); emit downloadSettingsChanged(); }
+    bool autoSwitchToProgress() const { return m_autoSwitchToProgress; }
+    void setAutoSwitchToProgress(bool v) {
+        if (m_autoSwitchToProgress == v) return;
+        m_autoSwitchToProgress = v;
+        saveSettings();
+        emit downloadSettingsChanged();
+    }
     void setIsolationGameDir(const QString& dir);
     VersionIsolation* isolation() const { return m_isolation; }
     QString gameDir() const { return m_gameDir; }
@@ -305,6 +326,8 @@ signals:
     // 外观页收到 customBgChanged 会重建整排缩略图 delegate，用它重建会卡死。
     void bgLibraryChanged();
     void colorSchemeChanged();
+    /// 全局动画速度倍率变更（appearance/animSpeed）
+    void animSpeedChanged();
     void downloadSettingsChanged();
     void autoLangModeChanged();
     /// 启动细节设置变更（GC/优先级/全屏/自动进服/窗口标题/pre-post 命令）
@@ -390,6 +413,8 @@ private:
     void saveBgLibrary();
     void saveBgLibraryTo(QSettings& s);
     QString m_colorScheme = QStringLiteral("dark");
+    // 全局动画速度倍率（1.0 = 设计值）。越界值在 load/set 两处都夹紧。
+    qreal m_animSpeed = 1.0;
 
     // Download settings
     // 全局源策略默认 PreferOfficial(1)——仅影响 MC 下载；加载器下载源独立
@@ -398,6 +423,8 @@ private:
     int m_listDownloadSource = 1;
     int m_maxDownloadThreads = 16;
     double m_downloadSpeedLimitMB = -1; // -1 = unlimited
+    // 下载资源后自动切到进度页（默认开 = 既有行为）
+    bool m_autoSwitchToProgress = true;
 
     int m_autoLangMode = 1;  // 0=off, 1=system locale, 2=IP region
     int m_windowWidth = 854;
