@@ -37,7 +37,12 @@ if (Test-Path $Stage) { Remove-Item -Recurse -Force $Stage }
 New-Item -ItemType Directory -Force -Path $Stage | Out-Null
 
 # ---- 2. our own binaries only (never the build's .exp/.lib/test exes) ----
-foreach ($f in @("ShadowLauncher.exe", "SLUpdater.exe", "wv2login.exe", "WebView2Loader.dll", "agreement_consent.txt", "versions.json")) {
+# 注意：agreement_consent.txt 与 versions.json **绝不能进包**。
+#   · agreement_consent.txt 是「本机用户已同意协议 1.0」的标记，程序从 exe 同目录读它
+#     （shadow_backend.cpp 的 agreementConsentPath）。打进去等于让所有新用户跳过协议页。
+#   · versions.json 是开发机上的版本清单缓存（version_manager 从用户数据目录读，不看这里）。
+# 这两份是本地跑启动器时落在 build/Release 的残留，不是构建产物。
+foreach ($f in @("ShadowLauncher.exe", "SLUpdater.exe", "wv2login.exe", "WebView2Loader.dll")) {
     $src = Join-Path $BuildDir $f
     if (Test-Path $src) { Copy-Item $src $Stage -Force; Write-Host "  + $f" }
     else { Write-Host "  ! missing $f" -ForegroundColor Yellow }
@@ -99,7 +104,9 @@ if (Test-Path $qs) {
 }
 
 # ---- 6. never ship build leftovers ----
-foreach ($junk in @("ShadowLauncher.exp","ShadowLauncher.lib","verify_test_result.txt","ModpackExportTest.exe")) {
+# 后两项是「本机跑过启动器」的痕迹：协议同意标记会让新用户跳过协议页，
+# 版本缓存则是过期数据。即便将来有人又把它们放回 build/Release，这里也兜住。
+foreach ($junk in @("ShadowLauncher.exp","ShadowLauncher.lib","verify_test_result.txt","ModpackExportTest.exe","agreement_consent.txt","versions.json")) {
     $p = Join-Path $Stage $junk
     if (Test-Path $p) { Remove-Item $p -Force; Write-Host "  - $junk" }
 }
