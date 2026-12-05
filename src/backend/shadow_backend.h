@@ -189,6 +189,9 @@ class ShadowBackend : public QObject {
     Q_PROPERTY(qreal bgZoom READ bgZoom WRITE setBgZoom NOTIFY customBgChanged)
     // 配色方案（外观页）："dark" / "light"。Theme.scheme 由 StageShell 同步，全局生效。
     Q_PROPERTY(QString colorScheme READ colorScheme WRITE setColorScheme NOTIFY colorSchemeChanged)
+    // 全局动画速度倍率（设置 → 外观 → 动画速度）。真源是 SettingsBackend 的
+    // QSettings appearance/animSpeed；这里只做转发，Theme.animSpeed 由 StageShell 镜像。
+    Q_PROPERTY(qreal animSpeed READ animSpeed WRITE setAnimSpeed NOTIFY animSpeedChanged)
 
     // ── Version details/summary ──
     Q_PROPERTY(QVariantList versionDetails READ versionDetails NOTIFY versionDetailsReady)
@@ -319,6 +322,8 @@ public:
     Q_INVOKABLE void resetBgView();
     QString colorScheme() const;
     Q_INVOKABLE void setColorScheme(const QString& scheme);
+    qreal animSpeed() const;
+    Q_INVOKABLE void setAnimSpeed(qreal speed);
     Q_INVOKABLE QString pickBackgroundImage();
 
     QVariantList availableJavaList() const;
@@ -906,6 +911,7 @@ signals:
     void customBgChanged();
     void bgLibraryChanged();
     void colorSchemeChanged();
+    void animSpeedChanged();
     void logMessage(const QString& msg);
     void skinChanged();
     void wardrobeBusyChanged();
@@ -992,6 +998,10 @@ public:
     // 既不显示窗口、还会把后续的 SaveFile 对话框一起卡住。
     // 返回空串表示用户取消。
     Q_INVOKABLE QString pickFolder(const QString &initialDir = QString());
+    /// 目录是否存在。给 QML 的对话框起始目录用：QML 自己判不了路径存在性，
+    /// 把一个不存在的目录递给 FileDialog/pickFolder，会静默退回到「下载」文件夹 ——
+    /// 那正是「资源下载默认落在系统下载目录」的老毛病。
+    Q_INVOKABLE bool dirExists(const QString &path) const;
 
     Q_INVOKABLE QString resolveIconUrl(const QString &url);
 

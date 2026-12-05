@@ -5,6 +5,8 @@
 //   • scheme = "dark"（默认，黑）/ "light"（白）
 //   • 所有颜色都由 scheme 派生（binding），切换后全局立即生效
 //   • 组件里只准用 Theme.* 令牌，不准再写 #XXXXXX 字面色（构建期契约检查可另行加）
+// 2026-12-05：动效也收在 animSpeed 一个倍率上（设置 → 外观 → 动画速度），
+//   dur* 全部是它的派生绑定，别处不要再引入第二个速度来源。
 //
 // 命名约定：
 //   bg*            背景层（页面 < 卡片 < 输入框 < 悬停，由深到浅）
@@ -127,18 +129,40 @@ QtObject {
 
     // ── 动效 ────────────────────────────────────────────────
     // 唯一真源。禁止在别处写裸 duration 数字，统一从这里取。
+    //
+    // 全局面板里那个「动画速度」改的就是下面的 animSpeed —— **速度**倍率，
+    // 1.0 = 设计值，越大越快（时长 = 基准 ÷ 速度，见 animDurK）。
+    // 9 个时长令牌全部是它的派生绑定，因此**不用去改那 363 处 duration 调用点**。
+    // 写入方只有两个：StageShell（启动时从 QSettings appearance/animSpeed 镜像过来）
+    // 与外观页的滑块（拖动时即时预览）。Theme 不认识 backend，别在这里读后端。
+    //
+    // 实测（Qt 6.8.3）：改这个值不会重启动画 —— 正在播的那段用原时长跑完，
+    // 之后新起的动画才用新值。所以拖滑块不抖，也不需要「应用」按钮。
+    //
+    // 2026-12-05 修正：第一版把这里当成「时长倍率」（乘），导致滑块越往右越慢，
+    // 和「速度」这个词反着来（影实测反馈）。现在语义固定为速度倍率，别再翻回去。
+    property real animSpeed: 1.0
+    // 时长系数 = 1/速度，夹紧速度 0.25~3.0 倍 → 时长系数 1/3~4。
+    // 速度 0 会让时长无穷大（循环动效直接卡住），所以「完全停掉」不作为一档提供；
+    // 下限 0.25 = 最慢 4 倍时长，上限 3.0 = 最快 1/3 时长。
+    // animSpeed > 0 的判断是 NaN 兜底：QML 里真喂进来一个 NaN 时退回原速，别让 duration 变 NaN。
+    readonly property real animDurK: {
+        var s = animSpeed > 0 ? Math.min(3.0, Math.max(0.25, animSpeed)) : 1.0
+        return 1.0 / s
+    }
+
     // 语义分工：
     //   durFast  120  状态反馈：hover / 颜色 / 图标显隐 / 按压缩放
     //   durBase  180  局部动作：下拉展开、提示条出现、进度条生长
     //   durSlow  260  面板与列表：面板进出、列表逐条入场
     //   durPage  320  整页切换：启动页 ↔ 版本页 / 账户页
-    readonly property int durFast: 120
-    readonly property int durBase: 180
-    readonly property int durSlow: 260
-    readonly property int durPage: 320
+    readonly property int durFast: Math.round(120 * animDurK)
+    readonly property int durBase: Math.round(180 * animDurK)
+    readonly property int durSlow: Math.round(260 * animDurK)
+    readonly property int durPage: Math.round(320 * animDurK)
 
     // ── 动效系统（2026-11-05）：时长/缓动只从这里取，页面里不再写裸数字 ──
-    readonly property int durLoop: 1200          // 循环类动效一个来回
+    readonly property int durLoop: Math.round(1200 * animDurK)          // 循环类动效一个来回
     readonly property int easeLoop: Easing.Linear // 循环用线性，避免首尾顿挫
 
     // 缓动：进入用 OutQuint（快起慢收，有重量感），离开用 InCubic（加速离场，利落）
@@ -147,16 +171,16 @@ QtObject {
     readonly property int easeExit: Easing.InCubic
 
     // 列表逐条入场的步进（行数 × 步进 控制在 240ms 内）
-    readonly property int staggerStep: 28
+    readonly property int staggerStep: Math.round(28 * animDurK)
 
     // 循环型动效（不确定进度条、骨架屏）的周期，不属于过渡时长
-    readonly property int marquee: 1150
+    readonly property int marquee: Math.round(1150 * animDurK)
 
     // ── 动效系统（2026-11-06 补全）──
     // 按压缩放用 durPress：比 durFast 更短，按下即到位，松开靠 pop 回弹
-    readonly property int durPress: 90
+    readonly property int durPress: Math.round(90 * animDurK)
     // 一次性高光扫过（最新版卡 sheen / 骨架屏）
-    readonly property int durSheen: 900
+    readonly property int durSheen: Math.round(900 * animDurK)
     // 回弹缓动：过冲 ~8% 再收回，用于"按下-松开""选中弹一下"这类需要活泼感的瞬间。
     // 注意：不是弹簧物理动画（会发散到 ±Infinity，契约禁止），是固定过冲的贝塞尔。
     readonly property int easePop: Easing.OutBack
