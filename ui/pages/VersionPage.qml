@@ -196,10 +196,10 @@ Item {
         var ok = true
         if (isDefault) page.mcFolder.revertToDefault()
         else ok = page.mcFolder.setActiveFolder(path)
-        if (!ok) { page.flash(qsTr("切换失败：文件夹不存在或无法访问")); return }
+        if (!ok) { page.flash(qsTr("切换失败：文件夹不存在或无法访问"), true); return }
         page.b.refreshVersionDetails()
         page.rev++
-        page.flash(isDefault ? qsTr("已切回默认游戏目录") : qsTr("已切换游戏文件夹"))
+        page.flash(isDefault ? qsTr("已切回默认游戏目录") : qsTr("已切换游戏文件夹"), true)
     }
     // 选完目录先弹命名框，默认填目录名，用户可改。
     // 原来直接拿目录名当名字，名字不满意就没办法了。
@@ -221,7 +221,7 @@ Item {
             var ok = page.mcFolder.renameGameFolder(page.folderNameTarget, nm)
             page.folderNamePop = false
             page.mcFolder.refreshFolders()
-            page.flash(ok ? qsTr("已重命名为 %1").arg(nm) : qsTr("重命名失败"))
+            page.flash(ok ? qsTr("已重命名为 %1").arg(nm) : qsTr("重命名失败"), true)
         } else {
             var path = page._pendingNewPath || ""
             if (path.length === 0) { page.folderNamePop = false; return }
@@ -230,7 +230,7 @@ Item {
             page._pendingNewPath = ""
             page.mcFolder.refreshFolders()
             page.folderMenuOpen = false
-            page.flash(ok2 ? qsTr("已添加文件夹 %1").arg(nm) : qsTr("添加失败"))
+            page.flash(ok2 ? qsTr("已添加文件夹 %1").arg(nm) : qsTr("添加失败"), true)
         }
     }
 
@@ -241,7 +241,7 @@ Item {
         page.folderPendingDelete = ""
         page.mcFolder.refreshFolders()
         page.flash(ok ? qsTr("已从列表移除（本地文件夹未删除）")
-                      : qsTr("移除失败：默认目录不能移除"))
+                      : qsTr("移除失败：默认目录不能移除"), true)
     }
     function commit() {
         if (!page.b || !page.sel) return
@@ -309,7 +309,11 @@ Item {
         return "qrc:/qt/qml/ShadowLauncher/qml/icons/blocks/Grass.png"
     }
     // 反馈统一走 Toast：写进顶栏 label 会挤走右侧按钮（控件错位），离开启动页后也看不到刷新了什么。
-    function flash(msg) { if (page.toast) page.toast.show(msg) }
+    // force=true 绕开 ToastHost 的「5 秒同文去重」：用户每点一次切换/添加/移除都该有反馈，
+    // 否则连续切换文件夹时第二次起会被当成重复通知静默吞掉（2026-12-06 实测）。
+    function flash(msg, force) {
+        if (page.toast) page.toast.show(msg, undefined, undefined, force === true)
+    }
 
     // ── 刷新：手动 / 自动共用 ──
     // 自动只扫本地 versions/（远端清单只有手动刷新才需要），并受陈旧阈值 + in-flight 双重节流。
