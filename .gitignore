@@ -141,6 +141,7 @@ i18n/_oldui_backup/
 !/tools/clickcap.ps1
 !/tools/concurrency-test.ps1
 !/tools/fastshot.ps1
+!/tools/build-installer.ps1
 !/tools/overlay-demo.ps1
 !/tools/pack-release.ps1
 !/tools/res_probe.ps1

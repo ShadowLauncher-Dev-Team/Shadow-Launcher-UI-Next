@@ -5,9 +5,15 @@
 # old project). Here QML lives in ui/ and is compiled into the exe, so no QML
 # source folder needs shipping -- only the Qt runtime, our own binaries and the
 # EasyTier helpers.
+# 产出两件发布物（同一份 staging）：
+#   dist\ShadowLauncher-<版本>-win64.zip                      便携版
+#   dist\ShadowLauncher-Setup-<版本>-win64.exe                单文件安装程序（Inno Setup 6）
+# 安装包是“按当前用户装”（%LOCALAPPDATA%\Programs\ShadowLauncher），原因见
+# installer\ShadowLauncher.iss 顶部注释。没有 Inno Setup 6 时只出 zip 并给提示。
 param(
     [string]$ProjectRoot = "D:\latest-code\shadow-v2",
-    [string]$QtDir       = "C:\Qt\6.8.3\msvc2022_64"
+    [string]$QtDir       = "C:\Qt\6.8.3\msvc2022_64",
+    [switch]$SkipInstaller
 )
 $ErrorActionPreference = "Stop"
 $BuildDir = Join-Path $ProjectRoot "build\Release"
@@ -122,3 +128,14 @@ $zipMB = [math]::Round((Get-Item $zip).Length / $OneMB, 1)
 Write-Host ""
 Write-Host ("DONE  " + $zip)
 Write-Host ("      staged " + $files + " files, " + $rawMB + " MB  ->  zip " + $zipMB + " MB")
+
+# ---- 8. 单文件安装包（可选，缺 Inno Setup 6 时跳过）----
+if (-not $SkipInstaller) {
+    Write-Host ""
+    try {
+        & (Join-Path $PSScriptRoot "build-installer.ps1") -ProjectRoot $ProjectRoot -Stage $Stage -OutDir $DistRoot
+    } catch {
+        Write-Host ("  ! 安装包未生成：" + $_.Exception.Message) -ForegroundColor Yellow
+        Write-Host "    zip 已经可用；要出安装包先装 Inno Setup 6：winget install JRSoftware.InnoSetup" -ForegroundColor Yellow
+    }
+}
