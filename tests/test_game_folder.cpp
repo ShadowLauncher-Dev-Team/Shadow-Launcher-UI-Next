@@ -179,6 +179,29 @@ int main(int argc, char** argv)
         CHECK(!b4.isForeignActive(), "未进入外部模式");
     }
 
+    fprintf(stderr, "\n[9] 空文件夹（新建目录，尚未安装任何版本）\n");
+    {
+        const QString emptyNew = base + QStringLiteral("/empty_new");
+        mk(emptyNew);
+        CHECK(b.addGameFolder(emptyNew, "新游戏目录"), "空目录可以添加");
+        // 需求：空目录也能切换成活动目录，用来装新版本，不能报「不是有效的游戏目录」
+        CHECK(b.setActiveFolder(emptyNew), "空目录可以设为活动游戏目录");
+        CHECK(QDir::cleanPath(b.activeFolderPath()) == QDir::cleanPath(emptyNew),
+              "活动路径=空目录");
+        b.refreshFolders();
+        CHECK(waitFolders(b), "刷新完成");
+        bool found = false;
+        for (const auto& v : b.folders()) {
+            const auto m = v.toMap();
+            if (QDir::cleanPath(m["path"].toString()) != QDir::cleanPath(emptyNew)) continue;
+            found = true;
+            CHECK(m["versionCount"].toInt() == 0, "空目录版本数=0");
+            CHECK(m["exists"].toBool(), "空目录 exists=true");
+            CHECK(m["active"].toBool(), "空目录已标记为活动");
+        }
+        CHECK(found, "空目录出现在文件夹列表里");
+    }
+
 #undef CHECK
 
     QDir(base).removeRecursively();

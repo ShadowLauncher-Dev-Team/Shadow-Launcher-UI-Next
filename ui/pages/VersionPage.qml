@@ -165,7 +165,12 @@ Item {
     // 这时后端会退回"列表第一个"，但 QML 的 pendingId 还是旧 id，
     // 于是右侧显示第一个版本、左侧却一根选中条都没有。这里跟着同步。
     function syncPendingFromList() {
-        if (page.rows.length === 0) return
+        if (page.rows.length === 0) {
+            // 切到空文件夹（还没装任何版本）时，右侧不能继续拿 shownSnapshot
+            // 显示上一个文件夹的版本详情；清掉后就是正常的空态。
+            page.shownSnapshot = null
+            return
+        }
         if (page.rowIndex(page.pendingId) >= 0) return
         page.pendingId = page.rows[0].id
     }
@@ -191,7 +196,7 @@ Item {
         var ok = true
         if (isDefault) page.mcFolder.revertToDefault()
         else ok = page.mcFolder.setActiveFolder(path)
-        if (!ok) { page.flash(qsTr("切换失败：这个文件夹不是有效的游戏目录")); return }
+        if (!ok) { page.flash(qsTr("切换失败：文件夹不存在或无法访问")); return }
         page.b.refreshVersionDetails()
         page.rev++
         page.flash(isDefault ? qsTr("已切回默认游戏目录") : qsTr("已切换游戏文件夹"))
@@ -1548,6 +1553,22 @@ Item {
         padding: 0
         visible: page.folderNamePop
         closePolicy: Popup.CloseOnEscape
+        // 弹出/收起都做过渡：原先 Popup 直接硬切，选完目录后命名框「啪」地出现，
+        // 点确认/取消又瞬间消失（用户反馈"整个弹窗没有任何动画"）。
+        // 语汇与版本设置页的确认框一致：淡入 + 96%→100% 归位；收起更快，避免像卡住。
+        transformOrigin: Item.Center
+        enter: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.durBase; easing.type: Theme.easeEnter }
+                NumberAnimation { property: "scale"; from: 0.96; to: 1; duration: Theme.durBase; easing.type: Theme.easeEnter }
+            }
+        }
+        exit: Transition {
+            ParallelAnimation {
+                NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.durFast; easing.type: Theme.easeExit }
+                NumberAnimation { property: "scale"; from: 1; to: 0.98; duration: Theme.durFast; easing.type: Theme.easeExit }
+            }
+        }
         background: Rectangle {
             radius: Theme.rMd
             color: Theme.bgCard2

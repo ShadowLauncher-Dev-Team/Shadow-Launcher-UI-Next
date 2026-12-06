@@ -418,8 +418,16 @@ bool MinecraftFolderBackend::setActiveFolder(const QString& path)
     const QString clean = QDir::cleanPath(path);
     if (clean.isEmpty()) return false;
 
-    if (m_info.root != clean) probe(clean);  // 复用缓存，避免重复扫描
-    if (!m_info.valid) return false;
+    // 先探测到局部变量再落库：目录已被删除/移走时不能污染 m_info。
+    // 否则 activeFolderPath() 会把一个从未应用成功的目录报成活动目录，
+    // 文件夹列表也会把它标成「使用中」（2026-12-06 实测到该状态错位）。
+    if (!m_info.valid || QDir::cleanPath(m_info.root) != clean) {
+        const MinecraftFolderInfo fresh = probeMinecraftFolder(clean);
+        if (!fresh.valid) return false;
+        m_info = fresh;
+        emit folderChanged();
+        emit analysisChanged();
+    }
 
     m_applied = true;
     emit foreignChanged();
@@ -446,8 +454,15 @@ void MinecraftFolderBackend::restoreActiveFolder()
     if (clean == QDir::cleanPath(defaultFolderPath())) return;  // 默认无需应用
     if (!QDir(clean).exists()) return;  // 目录已不存在 → 保持默认（不写回，避免覆盖注册表）
 
-    if (m_info.root != clean) probe(clean);
-    if (!m_info.valid) return;
+    // 与 setActiveFolder 同理：探测失败不写回 m_info，避免把未恢复的目录
+    // 当成当前分析结果（会让 activeFolderPath / 文件夹列表指向错误位置）。
+    if (!m_info.valid || QDir::cleanPath(m_info.root) != clean) {
+        const MinecraftFolderInfo fresh = probeMinecraftFolder(clean);
+        if (!fresh.valid) return;
+        m_info = fresh;
+        emit folderChanged();
+        emit analysisChanged();
+    }
 
     m_applied = true;
     emit foreignChanged();

@@ -8764,8 +8764,8 @@
     </message>
     <message>
         <location filename="../ui/pages/VersionPage.qml" line="194"/>
-        <source>切换失败：这个文件夹不是有效的游戏目录</source>
-        <translation>Switch failed: this folder is not a valid game directory</translation>
+        <source>切换失败：文件夹不存在或无法访问</source>
+        <translation>Switch failed: the folder does not exist or cannot be accessed</translation>
     </message>
     <message>
         <location filename="../ui/pages/VersionPage.qml" line="197"/>

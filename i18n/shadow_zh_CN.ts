@@ -8743,8 +8743,8 @@
     </message>
     <message>
         <location filename="../ui/pages/VersionPage.qml" line="194"/>
-        <source>切换失败：这个文件夹不是有效的游戏目录</source>
-        <translation>切换失败：这个文件夹不是有效的游戏目录</translation>
+        <source>切换失败：文件夹不存在或无法访问</source>
+        <translation>切换失败：文件夹不存在或无法访问</translation>
     </message>
     <message>
         <location filename="../ui/pages/VersionPage.qml" line="197"/>
