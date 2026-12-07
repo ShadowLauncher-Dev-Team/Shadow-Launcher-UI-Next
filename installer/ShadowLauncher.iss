@@ -8,16 +8,21 @@
 ; 直接双击 .iss 也能编译，但会用到下面 #ifndef 的兜底值（版本可能是旧的）。
 ;
 ; ---------------------------------------------------------------------------
-; 为什么「只能按当前用户装、且安装目录不给改」
+; 为什么默认只按当前用户装、默认目录放在 %LOCALAPPDATA%
 ;   · 启动器把协议同意标记 agreement_consent.txt 写在 exe 同目录
 ;     （src/backend/shadow_backend.cpp 的 agreementConsentPath）；
 ;   · 默认游戏目录也是 exe 旁的 .minecraft
 ;     （src/backend/minecraft_folder_backend.cpp）；
 ;   · SLUpdater 自更新是直接往安装目录覆盖文件，且没有提权路径
 ;     （update/SLUpdater.cpp）。
-;   这三件事在 Program Files 下都会因为无写权限而失败，所以安装目录固定为
-;   %LOCALAPPDATA%\Programs\ShadowLauncher（PrivilegesRequired=lowest，不弹 UAC）。
-;   要改成机器级安装，必须先给 SLUpdater 补提权与写权限方案，不能只改这里。
+;   所以默认目录是 %LOCALAPPDATA%\Programs\ShadowLauncher
+;   （PrivilegesRequired=lowest，不弹 UAC）。
+;
+;   2026-12-07：安装目录允许用户修改，但如果改到当前用户不可写的位置
+;   （Program Files、Windows、只读盘、别人的目录等），安装向导会在目录页
+;   点「下一步」时弹出警告：自动更新会失败，只能手动覆盖安装。
+;   默认目录仍然是最稳的；要彻底支持机器级安装，必须先给 SLUpdater
+;   补提权与写权限方案，不能只改这里。
 ; ---------------------------------------------------------------------------
 
 #ifndef AppName
@@ -59,7 +64,7 @@ VersionInfoProductName={#AppName}
 VersionInfoProductVersion={#AppVersion}
 
 DefaultDirName={localappdata}\Programs\ShadowLauncher
-DisableDirPage=yes
+DisableDirPage=no
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
@@ -89,6 +94,10 @@ RestartApplications=no
 [Languages]
 Name: "zhcn"; MessagesFile: "ChineseSimplified.isl"
 Name: "en"; MessagesFile: "compiler:Default.isl"
+
+[Messages]
+zhcn.SelectDirLabel3=安装程序将安装 [name] 到下面的文件夹中。%n启动器的自动更新会直接写入该目录，请使用当前用户有写入权限的位置。
+en.SelectDirLabel3=Setup will install [name] into the following folder.%nAutomatic updates write directly into this folder; choose a location the current user can write to.
 
 [CustomMessages]
 zhcn.CreateDesktopIcon=创建桌面快捷方式
@@ -121,6 +130,93 @@ Type: filesandordirs; Name: "{app}\_update"
 Type: filesandordirs; Name: "{app}\logs"
 
 [Code]
+// ── 2026-12-07：安装目录可写性检查 ──
+// 自动更新（SLUpdater）直接往安装目录覆盖文件；如果当前用户对目录没有
+// 写权限，更新会失败。这里在目录页点「下一步」时检查并警告，默认目录不受影响。
+function NormalizeDir(const Dir: String): String;
+begin
+  Result := Lowercase(Dir);
+  StringChangeEx(Result, '/', '\', True);
+  while (Length(Result) > 3) and (Result[Length(Result)] = '\') do
+    Delete(Result, Length(Result), 1);
+end;
+
+function IsUnderDir(const Dir, Parent: String): Boolean;
+var
+  D, P: String;
+begin
+  Result := False;
+  P := NormalizeDir(Parent);
+  if P = '' then
+    Exit;
+  D := NormalizeDir(Dir);
+  Result := (D = P) or (Pos(AddBackslash(P), AddBackslash(D)) = 1);
+end;
+
+function NearestExistingDir(const Dir: String): String;
+var
+  P: String;
+begin
+  P := Dir;
+  while (P <> '') and (not DirExists(P)) do
+  begin
+    if ExtractFileDir(P) = P then
+    begin
+      P := '';
+      Break;
+    end;
+    P := ExtractFileDir(P);
+  end;
+  Result := P;
+end;
+
+function CanWriteDir(const Dir: String): Boolean;
+var
+  Base, TestFile: String;
+begin
+  Result := False;
+  Base := NearestExistingDir(Dir);
+  if Base = '' then
+    Exit;
+  TestFile := AddBackslash(Base) + '.shadow-installer-write-test.tmp';
+  if SaveStringToFile(TestFile, 'shadow', False) then
+  begin
+    DeleteFile(TestFile);
+    Result := True;
+  end;
+end;
+
+function IsSafeInstallDir(const Dir: String): Boolean;
+begin
+  Result := (Dir <> '') and CanWriteDir(Dir) and
+            (not IsUnderDir(Dir, ExpandConstant('{pf}'))) and
+            (not IsUnderDir(Dir, ExpandConstant('{pf32}'))) and
+            (not IsUnderDir(Dir, ExpandConstant('{pf64}'))) and
+            (not IsUnderDir(Dir, ExpandConstant('{win}')));
+end;
+
+function NextButtonClick(CurPageID: Integer): Boolean;
+var
+  Dir: String;
+begin
+  Result := True;
+  if CurPageID = wpSelectDir then
+  begin
+    Dir := WizardDirValue;
+    if not IsSafeInstallDir(Dir) then
+    begin
+      if MsgBox('警告：当前用户对下面这个位置没有写入权限，或它位于 Program Files / Windows 等受保护目录：' + #13#10 + #13#10 +
+                Dir + #13#10 + #13#10 +
+                'Shadow Launcher 的自动更新会直接写入安装目录。装在当前位置后，自动更新将无法完成，只能手动下载新版本覆盖安装；当前权限下安装过程本身也可能失败。' + #13#10 + #13#10 +
+                '建议改回默认目录：' + #13#10 +
+                ExpandConstant('{localappdata}\Programs\ShadowLauncher') + #13#10 + #13#10 +
+                '仍要继续吗？',
+                mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDNO then
+        Result := False;
+    end;
+  end;
+end;
+
 // 卸载时问一次要不要连本地配置一起删。默认「否」，静默卸载直接保留。
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
