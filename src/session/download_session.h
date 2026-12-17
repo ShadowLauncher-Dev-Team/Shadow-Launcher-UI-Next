@@ -79,6 +79,10 @@ public:
     /// 2026-08-19：本安装会话开始前该版本是否已存在（versions/<id>/<id>.json）。
     /// 外部共享目录"新装版本强制隔离"判定用（已有共享版本保持共享）。
     bool versionExistedBeforeInstall = false;
+    /// 2026-12-17：属于整合包任务卡片的底层合并会话。它的 UI 由 modpack 任务卡片承担，
+    /// 任务结束后绝不作为独立「版本卡片」重新出现在下载进度页（否则卡片关闭后，
+    /// 下次重建卡片列表会把它当成已完成的原版下载卡片复活并再显示一次安装完成）。
+    bool suppressStandaloneCard = false;
     qint64 mcStepDone[3] = {};
     qint64 mcStepTotal[3] = {};
     QSet<QString> mcFileAdded;

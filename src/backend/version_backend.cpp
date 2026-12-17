@@ -3167,6 +3167,11 @@ void VersionBackend::finishInstall(const QString& installName)
             updateStep(installName, ds->steps.size() - 1, QStringLiteral("completed"), 100);
     }
 
+    // 2026-12-17：整合包任务卡片的底层合并会话打标 —— 任务卡收尾后它不得再以
+    // 「独立版本卡片」身份被 doRebuildInstallCards 重建出来。
+    if (ds && ds->isMerged() && !m_modpackTargetVersion.isEmpty() && installName == m_modpackTargetVersion)
+        ds->suppressStandaloneCard = true;
+
     // Clear merged flag so the card can retire after installComplete signal
 
     if (ds->isMerged()) {
@@ -7218,6 +7223,8 @@ void VersionBackend::updateCardFromSession(const QString& installId, const QStri
 
     // 整合包运行期间：MC/加载器会话不生成独立卡片（进度并入任务卡片子步骤）
     if (isModpackSessionSuppressed(installId)) return;
+    // 整合包任务已收尾：底层合并会话永不再生成独立卡片（防卡片复活）
+    if (ds->suppressStandaloneCard) return;
 
     // ── Shared: build step list from pipeline (real-time status/percentage) ──
     // Pipeline 是实时数据源 (所有 setPercentage/setActive 都写入 pipeline)
@@ -8725,6 +8732,7 @@ auto* ds = dlSession(it.key());
 
         // 整合包运行期间：MC/加载器会话并入任务卡片子步骤，不生成独立卡片（杜绝双卡）
         if (isModpackSessionSuppressed(sid)) continue;
+        if (auto* sds = dlSession(sid); sds && sds->suppressStandaloneCard) continue;
 
         auto* ds = dlSession(sid);
 
@@ -8893,6 +8901,7 @@ auto* ds = dlSession(it.key());
         auto* ds = dlSession(sid);
 
         if (!ds) continue;
+        if (ds->suppressStandaloneCard) { seen.insert(sid); continue; }   // 整合包任务底层会话：不复活独立卡片
 
         // Skip merged sessions (already built by Section 1)
 
@@ -9232,14 +9241,51 @@ void VersionBackend::dismissCard(const QString& installId)
         return;
     }
 
-    // ── 整合包任务卡片：关闭即移除卡片并清注册（卡片已结束，无会话可清）──
+    // ── 整合包任务卡片：关闭即移除卡片并清注册 ──
     // 若任务仍注册（进行中/待重试加载器）：先触发任务取消（放弃=回滚清理），再移除卡片
     if (m_taskCards.contains(installId)) {
-        if (installId == m_modpackCardId && m_modpackCancelHandler) {
-            qCInfo(logVersion) << QStringLiteral("[卡片] 关闭待处理的整合包任务，触发取消 card=%1").arg(installId);
+        const bool isModpackCard = (installId == m_modpackCardId);
+        const QString modTarget = m_modpackTargetVersion;
+        const QString modMc = m_modpackMcVersion;
+        const bool terminal = !m_taskCards.value(installId).value(QStringLiteral("canCancel"), true).toBool();
+        if (isModpackCard && m_modpackCancelHandler) {
+            qCInfo(logVersion) << QStringLiteral("[卡片] 关闭整合包任务卡片，触发取消/清理 card=%1").arg(installId);
             m_modpackCancelHandler();
         }
         removeTaskCard(installId);
+        if (isModpackCard) {
+            // 2026-12-17：任务卡消失后，它底下的合并会话/原版会话也一并清理。
+            // 旧实现只 removeTaskCard，底层会话留在 m_downloadSessions 里；下次开始新的下载时
+            // setInstallPhase 发现卡片列表为空 → rebuildInstallCards() → 把这个已完成的
+            // 会话当成独立版本卡片重建出来 → 已消失的整合包卡片「复活」并再显示一次安装完成。
+            QPointer<VersionBackend> self(this);
+            auto purge = std::make_shared<std::function<void()>>();
+            *purge = [self, modTarget, modMc, purge]() {
+                if (!self) return;
+                for (const QString& sid : { modTarget, modMc }) {
+                    if (sid.isEmpty()) continue;
+                    auto* sds = self->dlSession(sid);
+                    if (!sds) continue;
+                    if (sds->isMerged() || self->m_activeIds.contains(sid)) {
+                        // 取消仍在异步收尾：稍后再试
+                        QTimer::singleShot(1000, self.data(), [purge]() { (*purge)(); });
+                        continue;
+                    }
+                    self->m_downloadSessions.remove(sid);
+                    sds->deleteLater();
+                    self->m_dlStates.remove(sid);
+                    self->m_pendingImports.remove(sid);
+                    if (self->m_installCardsModel) {
+                        const int row = self->m_installCardsModel->findRowByIid(sid);
+                        if (row >= 0) self->m_installCardsModel->removeRow(row);
+                    }
+                    self->destroyMergedContext(sid);
+                    qCInfo(logVersion) << QStringLiteral("[卡片] 已清理整合包任务底层会话: %1").arg(sid);
+                }
+            };
+            if (terminal) (*purge)();
+            else QTimer::singleShot(3000, this, [purge]() { (*purge)(); });
+        }
         return;
     }
 
