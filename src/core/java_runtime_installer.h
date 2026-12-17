@@ -3,6 +3,8 @@
 #pragma once
 
 #include <QObject>
+#include <QPointer>
+#include <QNetworkReply>
 #include <QString>
 #include <QStringList>
 #include <QSet>
@@ -173,6 +175,7 @@ private:
         std::function<void(bool, const QString&, const QString&)> onDone;
         QLockFile* lock = nullptr;
         HttpClient::DownloadHandle* dlHandle = nullptr;
+        QPointer<QNetworkReply> listReply;   // 正在拉取 zip 列表的请求（取消/析构时必须 abort）
         int retryCount = 0;   // 已重试次数（网络抖动自动重试 1 次）
     };
     InstallJob m_job;
@@ -180,6 +183,8 @@ private:
     /// （典型：设置页一键安装 Java 8 的同时，用户点启动 → 启动流程要 Java 17），
     /// 前一个任务的 onDone 会被吞掉，界面永久"正在安装"、m_running 卡 true。
     bool m_jobActive = false;
+    /// 缓存校验代次：installJavaAsync 每次进入自增；后台校验线程回主线程时代次不符则丢弃
+    int m_javaCheckGen = 0;
     void stepFetchZipList();
     void stepDownloadZip();
     void stepExtractZip();

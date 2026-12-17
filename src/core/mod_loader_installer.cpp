@@ -213,6 +213,7 @@ void ModLoaderInstaller::downloadToFile(const QString& url, const QString& saveP
         watchdog->stop();
         watchdog->deleteLater();
         if (ctx->handle) m_activeReplies.removeOne(ctx->handle);
+        ctx->handle = nullptr;   // 驿道完成回调后会自动释放句柄，这里必须摘掉裸指针
         done(ok, error);
     };
     connect(watchdog, &QTimer::timeout, this, [this, ctx, settle, savePath]() {
@@ -1752,7 +1753,7 @@ int ModLoaderInstaller::downloadVersionLibraries(const QJsonArray& libs) {
             QTimer timer;
             timer.setSingleShot(true);
             QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-            HttpClient::DownloadHandle* h = HttpClient::instance().downloadWithReply(
+            QPointer<HttpClient::DownloadHandle> h = HttpClient::instance().downloadWithReply(
                 url, libFile,
                 [](qint64, qint64) {},
                 [&loop, &doneOk](bool ok, const QString&) { doneOk = ok; loop.quit(); });

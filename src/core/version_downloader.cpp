@@ -215,6 +215,8 @@ void VersionDownloader::downloadVersion(const QJsonObject& versionJson,
     }
 
     m_state = Running;
+    ++m_generation;
+    const quint64 gen = m_generation;
     m_currentVersionId = versionId;
     m_currentVersionJson = versionJson;
     m_assetObjects.clear();
@@ -354,7 +356,7 @@ void VersionDownloader::downloadVersion(const QJsonObject& versionJson,
         }
         const bool hasLibTasks = !prechecks.isEmpty();
 
-        QtConcurrent::run([this, prechecks, hasLibTasks]() {
+        QtConcurrent::run([this, prechecks, hasLibTasks, gen]() {
             // worker 线程：逐个读盘 SHA1 判定缓存命中（不碰任何 QObject 成员）
             QVector<LibPrecheck> toDownload;
             QVector<QPair<QString, qint64>> cacheHits;   // (path, size)
@@ -412,13 +414,13 @@ void VersionDownloader::downloadVersion(const QJsonObject& versionJson,
                     toDownload.append(p);
             }
 
-            QMetaObject::invokeMethod(this, [this, toDownload, cacheHits, hasLibTasks]() {
+            QMetaObject::invokeMethod(this, [this, toDownload, cacheHits, hasLibTasks, gen]() {
                 // 2026-11-19 修：阶段 A 的 QtConcurrent 预检回调没有取消守卫，
                 // 而取消后 start()/startDownload() 会清掉 m_cancelled，于是点取消后
                 // 预检回调照样把任务塞进下载引擎 → 下载「复活」，还会二次触发
                 // downloadFinished。阶段 B 的 startAssets 开头本来就有这个守卫，这里补齐。
                 // 判据：取消后日志里又出现「[盘古] 缓存预检」/ 引擎重新开始派发。
-                if (m_state == Cancelled) return;
+                if (m_state == Cancelled || gen != m_generation) return;   // 旧任务代次/已取消
                 // 命中者计入完成（不读盘不排队）
                 for (const auto& ch : cacheHits)
                     m_downloader->notifyCacheHit(ch.first, ch.second);

@@ -194,6 +194,9 @@ private:
 
     // ── 任务状态 ──
     std::atomic<bool> m_cancel{false};
+    // 任务代次：每次 start() 自增。解析/解压线程回调、取消兜底定时器、兜底 HTTP 回调
+    // 都携带 epoch，旧任务的迟到回调一律丢弃（否则会覆写新任务状态或误杀新导入）。
+    quint64 m_epoch = 0;
     bool m_busy = false;
     Phase m_phase = Phase::Idle;
     QString m_stepName;

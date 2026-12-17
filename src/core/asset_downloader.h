@@ -400,6 +400,9 @@ private:
     // 若不拦住 checkAllFinished 会误判「全部完成」（进度虚高到 100%）。
     int  m_retryScheduled = 0;
     bool m_finishedEmitted = false;   // allFinished 只发一次（cancel + IO 回调重复发射）
+    // 运行代次：每次 startDownload() 自增；IO/预检/DNS/重试定时器回调都携带创建时的代次，
+    // 旧运行的迟到回调不得扣减新运行的计数或把旧任务写入新运行。
+    quint64 m_runId = 0;
     static constexpr int kMaxRetryRounds = 3;   // 含首次共 3 轮
 
     // ── Stats ──

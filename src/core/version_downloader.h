@@ -188,6 +188,9 @@ private:
     QAtomicInteger<qint64> m_totalBytes{0};
     QAtomicInteger<qint64> m_downloadedBytes{0};
 
+    // 任务代次：每次 downloadVersion() 自增。阶段 A 的后台预检回调是异步的，
+    // 取消后立刻复用同一实例开始新任务时，旧回调必须凭代次丢弃（否则会把旧任务注入新运行）。
+    quint64 m_generation = 0;
     // Cross-downloader completion tracking
     bool m_libTasksDone = false;
     bool m_assetTasksDone = false;

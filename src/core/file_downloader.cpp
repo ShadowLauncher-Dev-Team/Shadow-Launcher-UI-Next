@@ -249,6 +249,7 @@ void FileDownloader::resetRunState()
 
     // 速度账本（§4 空闲 1.5s 归零的逻辑本身不变，只把本轮起点对齐）
     m_speedIdleTicks = 0;
+    m_lastBytesWallMs = 0;
     m_emaMbps = 0.0;
     m_instantBps = 0;
     m_currentSpeedBps.storeRelaxed(0);
@@ -1288,14 +1289,27 @@ void FileDownloader::runWorker(std::shared_ptr<DownloadThread> th,
                 const bool stalledStart = (el >= kSlowAttemptWindowMs
                                            && (gotNow == 0
                                                || (!rangeFilled && idleMs >= kSlowAttemptWindowMs)));
-                const bool overWall = (el >= kMaxAttemptWallMs && gotNow < 256 * 1024);
+                // 2026-12-17：滴字节连接（每秒都有新字节、间隔永远 <12s 空闲超时，但均速极低）
+                // 旧判据只在 gotNow<256KB 时看墙钟 → 收到 300KB 后永不触发，可被拖满 180s 线程时限。
+                // 这里对「45 秒内平均 <12KB/s」的连接同样放弃本次尝试换连接（不直接判源死）。
+                const qint64 avgBps = el > 0 ? gotNow * 1000 / el : 0;
+                const bool overWall = (el >= kMaxAttemptWallMs && gotNow < 256 * 1024)
+                    || (el >= kMaxAttemptWallMs && gotNow > 0 && avgBps < kSlowAttemptMinBps / 2);
                 if (stalledStart || overWall) {
                     slowAbort = true;
                     stalledIdle = (gotNow == 0 || idleMs >= kSlowAttemptWindowMs);
                     qCWarning(logDownload)
-                        << QStringLiteral("[夸父] 放弃本次尝试（%1）文件=%2 收=%3B 用时=%4ms")
+                        << QStringLiteral("[夸父] 放弃本次尝试（%1）文件=%2 收=%3B 用时=%4ms 均速=%5B/s")
                                .arg(overWall ? QStringLiteral("超过单次上限") : QStringLiteral("龟速"))
-                               .arg(file->localName).arg(gotNow).arg(el);
+                               .arg(file->localName).arg(gotNow).arg(el).arg(avgBps);
+                    // 2026-12-17：慢速（非零增长空闲）主动中止前把已收数据取出来——否则下面
+                    // 「保留 downloadDone 作为续传基线」会从磁盘上没有的字节继续请求，合并后留洞。
+                    // 取出后按 rangeFilled 走正常收尾：写入 temp 的 attemptBase 偏移、needMoreData
+                    // 继续窗口链（不消耗重试预算）。
+                    if (!stalledIdle) {
+                        rangeData = reply->readAll();
+                        rangeFilled = true;
+                    }
                     reply->abort();
                     loop.quit();
                     return;
@@ -2287,7 +2301,12 @@ void FileDownloader::speedTick()
     // 旧实现只有 30×100ms 加权窗口：停流 1.5s 时窗口里仍有一半非零样本，
     // 读数还剩 15·16/2/(30·31/2) ≈ 26%，要 ~3s 才滑到 0 —— 用户看到的是「停了还有速度」。
     if (bytes == 0) {
-        if (++m_speedIdleTicks * kSpeedTickMs >= kSpeedIdleZeroMs) {
+        // 2026-12-17：按墙钟判定 1.5s 空闲（旧实现数 tick × 100ms，QTimer 抖动/elapsed<100
+        // 的丢拍会把实际归零拖到 ~2s）。首次空闲以当前时刻为起点。
+        const qint64 nowMs = getElapsedMs();
+        if (m_lastBytesWallMs == 0) m_lastBytesWallMs = nowMs;
+        ++m_speedIdleTicks;
+        if (nowMs - m_lastBytesWallMs >= kSpeedIdleZeroMs) {
             m_currentSpeedBps.storeRelaxed(0);
             m_emaMbps = 0.0;
             m_instantBps = 0;
@@ -2301,6 +2320,7 @@ void FileDownloader::speedTick()
         }
     } else {
         m_speedIdleTicks = 0;
+        m_lastBytesWallMs = getElapsedMs();
     }
 
     qint64 actualBps = bytes * 1000 / elapsed;

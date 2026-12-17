@@ -138,6 +138,7 @@ void AssetDownloader::startDownload(const QVector<AssetTask>& tasks, int maxConc
         return;
     }
 
+    ++m_runId;   // 新运行代次：此前运行遗留的异步回调全部失效
     m_maxConcurrent = qBound(4, maxConcurrent, 1024);
     m_targetInflight = 0;
     m_phase = PhaseInit;
@@ -718,11 +719,17 @@ void AssetDownloader::onReplyFinished(QNetworkReply* reply)
     // 这条请求是被 trySplitInFlight() abort 掉的：已收字节存在 keepPrefix 里，
     // 剩余部分改由多个 Range 段并发拉。已收部分不重下 → 零浪费。
     if (ift.converting) {
+        bool handedOff = false;
         if (m_state == Running && ift.keepPrefix.size() > 0) {
-            startShardFromPrefix(ift.task, ift.mirrorIndex, ift.keepPrefix);
-        } else {
-            // 前缀为空或已取消：老路重下（这种情况下没有可复用的进度）
-            m_pendingQueue.prepend(ift.task);
+            handedOff = startShardFromPrefix(ift.task, ift.mirrorIndex, ift.keepPrefix);
+        }
+        if (!handedOff) {
+            // 2026-12-17：startShardFromPrefix 返回 false（同 key 已在分片/前缀已满/pieces<2）
+            // 时旧实现既不回队也不计失败 → 任务静默丢失、进度差 1 永不完成。
+            // 回退到队列按整文件/单连接重下（保留完整镜像表）。
+            AssetTask t = ift.task;
+            if (!t.originalMirrors.isEmpty()) t.mirrors = t.originalMirrors;
+            m_pendingQueue.prepend(t);
             if (m_state == Running && !m_accelTimer->isActive())
                 m_accelTimer->start();
         }
@@ -1662,10 +1669,12 @@ bool AssetDownloader::retryOrFail(const AssetTask& task, const QString& why)
     // 退避：第 2 轮立即，第 3 轮等一会儿（抖动/限流时立刻重试大概率还失败）
     const int delay = (t.retryRound <= 1) ? 0 : 2000;
     m_retryScheduled++;
+    const quint64 runId = m_runId;
     qCWarning(logAsset) << QStringLiteral("  [山海经] 重试第 %1 轮：%2（%3）待下载=%4")
         .arg(t.retryRound).arg(t.sha1.left(12), why).arg(m_pendingQueue.size());
 
-    QTimer::singleShot(delay, this, [this, t]() {
+    QTimer::singleShot(delay, this, [this, t, runId]() {
+        if (runId != m_runId) return;   // 旧运行的退避定时器：不得污染新运行
         if (m_retryScheduled > 0) m_retryScheduled--;
         if (m_state != Running) return;
         m_pendingQueue.enqueue(t);
@@ -1933,6 +1942,7 @@ void AssetDownloader::recordHostResult(const QString& host, bool ok, qint64 firs
 
 void AssetDownloader::startAsyncDns()
 {
+    const quint64 runId = m_runId;
     if (m_dnsToResolve.isEmpty()) {
         m_dnsAllResolved = true;
         return;
@@ -1958,7 +1968,8 @@ void AssetDownloader::startAsyncDns()
         }
 
         // Async lookup
-        QHostInfo::lookupHost(host, this, [this, host](const QHostInfo& info) {
+        QHostInfo::lookupHost(host, this, [this, host, runId](const QHostInfo& info) {
+            if (runId != m_runId) return;
             if (m_state != Running && m_state != Idle) return;
 
             QMutexLocker lock(&m_dnsMutex);
@@ -1988,6 +1999,7 @@ void AssetDownloader::startAsyncDns()
             }
             lock.unlock();
 
+            if (runId != m_runId) return;
             m_dnsPendingCount--;
             checkAllDnsResolved();
         });
@@ -2061,9 +2073,11 @@ void AssetDownloader::enqueueIO(const AssetTask& task, const QByteArray& data)
     worker->owner = this;
 
     QPointer<AssetDownloader> self(this);
-    worker->callback = [self](const AssetDownloader::AssetTask& t, bool ok) {
+    const quint64 runId = m_runId;
+    worker->callback = [self, runId](const AssetDownloader::AssetTask& t, bool ok) {
         if (self) {
-            QMetaObject::invokeMethod(self, [self, t, ok]() {
+            QMetaObject::invokeMethod(self, [self, t, ok, runId]() {
+                if (!self || runId != self->m_runId) return;   // 旧运行迟到回调：新运行计数已复位，不碰
                 self->m_ioPending.fetchAndSubRelaxed(1);   // 2026-11-19：先销账再判完成
                 if (self->m_state == AssetDownloader::Cancelled) { self->checkAllFinished(); return; }
                 self->finishDownload(t, ok);
@@ -2188,9 +2202,11 @@ void AssetDownloader::enqueuePreCheck(const AssetTask& task, const QString& chec
     worker->copyOnHit = !checkPath.isEmpty() && checkPath != task.savePath;
 
     QPointer<AssetDownloader> self(this);
-    worker->callback = [self, preCheckKey](const AssetDownloader::AssetTask& t, bool sha1Match) {
+    const quint64 preRunId = m_runId;
+    worker->callback = [self, preCheckKey, preRunId](const AssetDownloader::AssetTask& t, bool sha1Match) {
         if (self) {
-            QMetaObject::invokeMethod(self, [self, t, sha1Match, preCheckKey]() {
+            QMetaObject::invokeMethod(self, [self, t, sha1Match, preCheckKey, preRunId]() {
+                if (!self || preRunId != self->m_runId) return;   // 旧运行迟到回调
                 if (self->m_state == AssetDownloader::Cancelled) return;
                 self->onPreCheckResult(t, sha1Match, preCheckKey);
             });

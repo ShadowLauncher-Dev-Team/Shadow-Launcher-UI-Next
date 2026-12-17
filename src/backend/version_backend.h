@@ -118,6 +118,8 @@ struct MergedInstallContext {
     bool loaderJarReady = false;  // loader JAR downloaded + verified
     bool bootstrapperDone = false;
     bool failed = false;
+    /// 同 tempDir 上另一个加载器仍在安装 → 本会话排队等待，前者收尾后再 proceed
+    bool pendingLoaderProceed = false;
     /// 上下文已废弃（取消/强制清理）：所有异步回调见到它必须立刻早退。
     /// 与 failed 分开：failed 表示"安装失败待重试"，abandoned 表示"对象即将销毁，禁止再碰"。
     bool abandoned = false;
@@ -460,6 +462,11 @@ private:
                                         const QString& loaderType, const QString& loaderVersion,
                                         const ShadowLauncher::LoaderPlan::Plan& plan);
     MergedInstallContext* mergedContext(const QString& installId) const { return m_mergedContexts.value(installId, nullptr); }
+    /// 把「正在等待 MC/加载器下载」的合并会话全部判失败收尾（installVersion 早退时用，
+    /// 否则它们的 mcDownloadDone 永远为 false，任务永久 busy）。
+    void failMergedContextsForMc(const QString& mcVersion, const QString& reason);
+    /// 同 tempDir 的串行化：前一个加载器安装收尾后，唤醒排队的下一个。
+    void drainPendingLoaderInstalls(const QString& tempDir);
     /// 是否仍有「活跃」（未终态失败）的合并上下文（失败保留的上下文不计入，见 installFailed）
     bool hasActiveMergedContexts() const;
     /// 合并安装失败的统一终态收尾：标失败 + 保留卡片（可重试）+ 复位安装态

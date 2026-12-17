@@ -146,16 +146,17 @@ HttpClient::DownloadHandle::~DownloadHandle()
     abort();
 }
 
-void HttpClient::DownloadHandle::addReply(QNetworkReply* r)
+bool HttpClient::DownloadHandle::addReply(QNetworkReply* r)
 {
     QMutexLocker lock(&m_mutex);
     if (m_aborted) {
         lock.unlock();
         r->abort();
         r->deleteLater();
-        return;
+        return false;
     }
     m_replies.append(r);
+    return true;
 }
 
 void HttpClient::DownloadHandle::onReplyFinished(QNetworkReply* r)
@@ -380,7 +381,14 @@ void HttpClient::startSingle(const QString& url, const QString& savePath,
     if (resumeFrom > 0)
         req.setRawHeader("Range", QStringLiteral("bytes=%1-").arg(resumeFrom).toUtf8());
     QNetworkReply* reply = m_manager->get(req);
-    if (handle) handle->addReply(reply);
+    if (handle && !handle->addReply(reply)) {
+        // 2026-12-17：注册时句柄已被取消 —— 旧实现 abort 后直接 return，调用方
+        // 的 finished 连接尚未建立，永远等不到 done(false) → 上层悬挂。
+        reply->abort();
+        reply->deleteLater();
+        if (done) done(false, QStringLiteral("已取消"));
+        return;
+    }
 
     qCInfo(logDownload).noquote() << QStringLiteral("[驿道] 开始下载(单连接) %1").arg(primaryUrl);
 
@@ -544,7 +552,12 @@ void HttpClient::startChunked(const QString& url, const QString& savePath,
     QNetworkRequest req = buildRequest(m_config, QUrl(url), false, kShardConnectTimeoutMs);
     req.setRawHeader("Range", "bytes=0-0");
     QNetworkReply* probe = m_manager->get(req);
-    if (handle) handle->addReply(probe);
+    if (handle && !handle->addReply(probe)) {
+        probe->abort();
+        probe->deleteLater();
+        if (done) done(false, QStringLiteral("已取消"));
+        return;
+    }
 
     qCInfo(logDownload).noquote() << QStringLiteral("[驿道] 分片探测 %1").arg(url);
 
@@ -762,7 +775,12 @@ void HttpClient::runChunked(const QString& finalUrl, qint64 total,
         req.setRawHeader("Range", QStringLiteral("bytes=%1-%2").arg(start).arg(end).toUtf8());
         QNetworkAccessManager* mgr = (i % 2 == 0) ? m_manager : m_manager2;  // 双 QNAM 轮询
         QNetworkReply* reply = mgr->get(req);
-        if (handle) handle->addReply(reply);
+        if (handle && !handle->addReply(reply)) {
+            reply->abort();
+            reply->deleteLater();
+            finishChunk(i, start, {}, false, QStringLiteral("已取消"));
+            return;
+        }
 
         ctx->inflight++;
 
@@ -921,19 +939,31 @@ HttpClient::DownloadHandle* HttpClient::downloadWithReply(const QString& url, co
                   const QString& expectedSha1, bool skipProbe)
 {
     auto* handle = new DownloadHandle(this);
+    // 2026-12-17：修复句柄泄漏 —— 旧实现每个 downloadWithReply 都 new 一个挂到 HttpClient
+    // 父子对象上，直到进程退出才释放（按下载次数线性增长）。这里包一层 done：用户回调
+    // 先跑（调用方在此把句柄指针清空），随后 deleteLater。只对「异步完成」自动释放：
+    // 若回调在 downloadWithReply 返回前就同步跑完，调用方返回后仍会保存该指针，
+    // 那种罕见路径保持旧行为（不释放），避免悬垂。
+    auto returned = std::make_shared<bool>(false);
+    auto userDone = std::move(done);
+    auto wrappedDone = [handle, userDone, returned](bool ok, const QString& err) {
+        if (userDone) userDone(ok, err);
+        if (*returned) handle->deleteLater();
+    };
     if (resumeFrom > 0) {
         // 断点续传走单连接（分片与续传不叠加，保持 update_manager 语义不变）
-        startSingle(url, savePath, std::move(progress), std::move(done),
+        startSingle(url, savePath, std::move(progress), std::move(wrappedDone),
                     resumeFrom, expectedSize, expectedSha1, handle);
     } else if (skipProbe) {
         // 免探测单连接（2026-08-14）：安装器库等小文件批量场景，
         // 跳过 Range: bytes=0-0 探测直接下载，省一半往返（国内源 RTT 高时收益显著）
-        startSingle(url, savePath, std::move(progress), std::move(done),
+        startSingle(url, savePath, std::move(progress), std::move(wrappedDone),
                     -1, expectedSize, expectedSha1, handle);
     } else {
-        startChunked(url, savePath, std::move(progress), std::move(done),
+        startChunked(url, savePath, std::move(progress), std::move(wrappedDone),
                      expectedSize, expectedSha1, handle);
     }
+    *returned = true;
     return handle;
 }
 
@@ -944,7 +974,10 @@ QNetworkReply* HttpClient::post(const QNetworkRequest& request, const QByteArray
     QNetworkRequest req = request;
     req.setRawHeader("User-Agent",
                      QString::fromStdString(m_config.userAgent).toUtf8());
-    req.setTransferTimeout(m_config.totalTimeoutMs);
+    // 2026-12-17：不覆盖调用方显式设置的超时；显式关 HTTP/2（bmclapi 等对 H2 必报协议错）。
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    if (req.transferTimeout() <= 0)
+        req.setTransferTimeout(m_config.totalTimeoutMs);
     return m_manager->post(req, body);
 }
 
@@ -953,7 +986,10 @@ QNetworkReply* HttpClient::getRaw(const QNetworkRequest& request)
     QNetworkRequest req = request;
     req.setRawHeader("User-Agent",
                      QString::fromStdString(m_config.userAgent).toUtf8());
-    req.setTransferTimeout(m_config.totalTimeoutMs);
+    // 2026-12-17：不覆盖调用方显式设置的超时；显式关 HTTP/2（bmclapi 等对 H2 必报协议错）。
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    if (req.transferTimeout() <= 0)
+        req.setTransferTimeout(m_config.totalTimeoutMs);
     return m_manager->get(req);
 }
 
@@ -962,7 +998,10 @@ QNetworkReply* HttpClient::put(const QNetworkRequest& request, const QByteArray&
     QNetworkRequest req = request;
     req.setRawHeader("User-Agent",
                      QString::fromStdString(m_config.userAgent).toUtf8());
-    req.setTransferTimeout(m_config.totalTimeoutMs);
+    // 2026-12-17：不覆盖调用方显式设置的超时；显式关 HTTP/2（bmclapi 等对 H2 必报协议错）。
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    if (req.transferTimeout() <= 0)
+        req.setTransferTimeout(m_config.totalTimeoutMs);
     return m_manager->put(req, body);
 }
 
@@ -971,7 +1010,10 @@ QNetworkReply* HttpClient::deleteResource(const QNetworkRequest& request)
     QNetworkRequest req = request;
     req.setRawHeader("User-Agent",
                      QString::fromStdString(m_config.userAgent).toUtf8());
-    req.setTransferTimeout(m_config.totalTimeoutMs);
+    // 2026-12-17：不覆盖调用方显式设置的超时；显式关 HTTP/2（bmclapi 等对 H2 必报协议错）。
+    req.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
+    if (req.transferTimeout() <= 0)
+        req.setTransferTimeout(m_config.totalTimeoutMs);
     return m_manager->deleteResource(req);
 }
 

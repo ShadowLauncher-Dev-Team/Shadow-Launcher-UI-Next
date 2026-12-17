@@ -313,10 +313,21 @@ int ZipArchive::extractPrefixTo(const QString& prefix, const QString& destDir,
             outFile.remove();
             return -2;  // 取消
         }
+        // 2026-12-17：坏流条目 miniz 会提前返回 0，旧实现收到 got==0 就 break，
+        // 不核对 written 与 central directory 声明的解压大小 → 半截文件计成功。
+        mz_zip_archive_file_stat st;
+        if (mz_zip_reader_file_stat(&m_data->zip, t.index, &st)) {
+            if (written != static_cast<qint64>(st.m_uncomp_size)) {
+                qCWarning(logMod) << "[zip] 条目解压长度不符（文件损坏）:" << t.rel
+                                  << written << "/" << static_cast<qint64>(st.m_uncomp_size);
+                outFile.remove();
+                m_error = QStringLiteral("压缩包条目数据损坏: %1").arg(t.rel);
+                return -1;
+            }
+        }
 
         // 恢复 zip 内记录的时间戳（主流启动器 同样保留压缩包时间）
-        mz_zip_archive_file_stat st;
-        if (mz_zip_reader_file_stat(&m_data->zip, t.index, &st) && st.m_time) {
+        if (st.m_time) {
             const QDateTime dt = QDateTime::fromSecsSinceEpoch(static_cast<qint64>(st.m_time), Qt::UTC);
             QFile f(destPath);
             if (f.open(QIODevice::ReadOnly))

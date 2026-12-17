@@ -60,7 +60,9 @@ protected:
             if (s->property("responded").toBool()) return;   // 只回应一次
             buf->append(s->readAll());
             const int end = buf->indexOf("\r\n\r\n");
-            if (end < 0 || buf->size() > 64 * 1024) return;
+            if (end < 0 || buf->size() > 64 * 1024) {
+                    return;
+            }
             const QByteArray head = buf->left(end).toLower();
             buf->clear();
             s->setProperty("responded", true);
@@ -98,8 +100,28 @@ protected:
             if (holdAfter < 0) h += "Connection: close\r\n";
             h += "\r\n";
             s->write(h);
-            s->write(body);
-            s->flush();
+            if (holdAfter >= 0 && body.size() > 0) {
+                // 挂起源：分块缓慢发送到 holdAfter 再停住。一次性灌入再挂住时，
+                // QNAM 可能在本机回环上把进度攒到最终才有回调，引擎测不到"有字节"阶段；
+                // 分块发送（每 10ms 64KB）保证下载中确实有连续的 downloadProgress。
+                auto* chunkTimer = new QTimer(s);
+                chunkTimer->setInterval(50);
+                auto* sent = new qint64(0);
+                QObject::connect(chunkTimer, &QTimer::timeout, s, [s, body, sent, chunkTimer]() {
+                    if (!s || s->state() != QAbstractSocket::ConnectedState) { chunkTimer->stop(); return; }
+                    const qint64 remain = body.size() - *sent;
+                    if (remain <= 0) { chunkTimer->stop(); return; }
+                    const qint64 n = qMin<qint64>(32 * 1024, remain);
+                    s->write(body.constData() + *sent, n);
+                    s->flush();
+                    *sent += n;
+                    if (*sent >= body.size()) chunkTimer->stop();
+                });
+                chunkTimer->start();
+            } else {
+                s->write(body);
+                s->flush();
+            }
         };
         QObject::connect(s, &QTcpSocket::readyRead, s, serve);
         // 本地回环下「请求在 setSocketDescriptor 之前就已到达」时，readyRead 不会再发，
@@ -112,6 +134,37 @@ protected:
             serve();
         });
         tick->start();
+    }
+};
+
+// ── 服务端跑在自己的线程 + 事件循环里 ──
+// B3 的测试夹具曾把 QTcpServer 放在测试主线程：测试用 processEvents 手动泵事件，
+// 与 QNAM 的 worker 线程互相等待时会出现 conns=1 但响应永远没写出去（第 5~6 轮实测
+// B3 恒为 downloaded=0B）。独立线程后服务端事件循环不再依赖测试主的泵。
+class RangeServerThread : public QThread {
+public:
+    QByteArray payload;
+    qint64 declaredLen = -1;
+    qint64 holdAfter = -1;
+    bool ignoreRange = false;
+    std::atomic<int> port{0};
+    int connectionCount() const { return m_conns.load(); }
+    std::atomic<int> m_conns{0};
+protected:
+    void run() override
+    {
+        RangeServer srv;
+        srv.payload = payload;
+        srv.declaredLen = declaredLen;
+        srv.holdAfter = holdAfter;
+        srv.ignoreRange = ignoreRange;
+        if (!srv.listen(QHostAddress::LocalHost, 0)) return;
+        port.store(srv.serverPort());
+        QTimer poll;
+        poll.setInterval(10);
+        QObject::connect(&poll, &QTimer::timeout, [&]() { m_conns.store(srv.connections.load()); });
+        poll.start();
+        exec();
     }
 };
 
@@ -132,7 +185,7 @@ static int runB3()
     const QString out = QDir::tempPath() + "/dlcore_b3.bin";
     QFile::remove(out);
 
-    RangeServer srv;
+    RangeServerThread srv;
     // 逃生口：DLCORE_B3_URL=<外部挂起源> 时不用进程内服务（本地回环 accept 路径出问题时的对照组）
     const QString extUrl = qEnvironmentVariable("DLCORE_B3_URL");
     QString url;
@@ -143,8 +196,10 @@ static int runB3()
         srv.payload = pattern(4 * 1024 * 1024);
         srv.declaredLen = 4 * 1024 * 1024;
         srv.holdAfter = 512 * 1024;      // 只发 512KB 后挂住：引擎保持 Running，速度随后归零
-        if (!srv.listen(QHostAddress::LocalHost, 0)) { std::printf("  server listen failed\n"); return 1; }
-        url = QStringLiteral("http://127.0.0.1:%1/b3.bin").arg(srv.serverPort());
+        srv.start();
+        for (int i = 0; i < 200 && srv.port.load() == 0; ++i) QThread::msleep(5);
+        if (srv.port.load() == 0) { std::printf("  server listen failed\n"); return 1; }
+        url = QStringLiteral("http://127.0.0.1:%1/b3.bin").arg(srv.port.load());
     }
 
     FileDownloader fd;
@@ -166,11 +221,24 @@ static int runB3()
     fd.start();
     poll.start();
 
-    // 等到速度出现（最多 10s）
+    // 等到挂起量（512KB）全部收到并停止增长后再计时：
+    // 服务端约 0.8s 内分批发完 512KB 后挂住；旧写法从「速度第一次 >0」起算 1.5s，
+    // 那时服务端可能还在发最后几块 → 引擎当然还有速度（夹具时序错误，非引擎缺陷）。
     QElapsedTimer wait; wait.start();
-    while (fd.currentSpeedBps() <= 0 && wait.elapsed() < 10000)
-        QCoreApplication::processEvents(QEventLoop::AllEvents, 50);
-
+    qint64 lastSeenB = -1;
+    qint64 stableSince = 0;
+    while (wait.elapsed() < 12000) {
+        QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
+        const qint64 curB = fd.downloadedBytes();
+        if (curB >= 512 * 1024) {
+            if (curB == lastSeenB) {
+                if (clock.elapsed() - stableSince >= 300) break;
+            } else {
+                lastSeenB = curB;
+                stableSince = clock.elapsed();
+            }
+        }
+    }
     const qint64 t0 = clock.elapsed();
     while (clock.elapsed() - t0 < 1500) QCoreApplication::processEvents(QEventLoop::AllEvents, 20);
     const qint64 v1500 = fd.currentSpeedBps();
@@ -180,7 +248,7 @@ static int runB3()
     std::printf("  downloaded=%lldB  peak=%lld B/s  1500ms=%lld B/s  2000ms=%lld B/s  conns=%d\n",
                 static_cast<long long>(peakBytes), static_cast<long long>(peak),
                 static_cast<long long>(v1500), static_cast<long long>(v2000),
-                srv.connections.load());
+                srv.connectionCount());
     std::fflush(stdout);
 
     check(peakBytes > 0, "引擎确实收到了字节（前置条件：否则测的不是归零而是没数据）");
@@ -189,7 +257,7 @@ static int runB3()
     check(v2000 == 0, "空闲 2.0s 时速度为 0");
 
     fd.cancel();
-    srv.close();
+    if (srv.isRunning()) { srv.quit(); srv.wait(2000); }
     QFile::remove(out);
     return g_fail ? 1 : 0;
 }

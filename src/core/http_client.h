@@ -81,7 +81,8 @@ public:
         bool isActive() const;
     private:
         explicit DownloadHandle(QObject* parent = nullptr);
-        void addReply(QNetworkReply* r);
+        /// 返回 false = 句柄已取消（调用方必须自行收尾并回调 done(false)，不得等 finished）
+        bool addReply(QNetworkReply* r);
         void onReplyFinished(QNetworkReply* r);
         /// 只中止在途请求、**不置取消标记**（2026-11-20）：
         /// 分片失败降级整包重下时必须用这个，不能用 abort()——
