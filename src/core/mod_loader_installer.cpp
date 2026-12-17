@@ -796,6 +796,12 @@ void ModLoaderInstaller::installOptifineSynthetic(const QByteArray& jarData) {
     jsonFile.write(doc.toJson(QJsonDocument::Indented));
     jsonFile.close();
 
+    if (!installedVersionJarReady()) {
+        qCCritical(logLoader) << QStringLiteral("[安装] OptiFine 核心 JAR 未生成: %1").arg(optiJarPath);
+        emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+        m_running = false;
+        return;
+    }
     qCInfo(logLoader) << QStringLiteral("[安装] OptiFine 安装完成: %1（合成模式）").arg(versionId);
     emit progressChanged(2, m_totalSteps, "OptiFine 安装完成");
     emit finished(true, QString());
@@ -899,6 +905,12 @@ void ModLoaderInstaller::installOptifineFromProfile(const QJsonObject& profile,
         jsonFile.close();
     }
 
+    if (!installedVersionJarReady()) {
+        qCCritical(logLoader) << QStringLiteral("[安装] OptiFine(profile) 核心 JAR 未生成: %1").arg(versionId);
+        emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+        m_running = false;
+        return;
+    }
     qCInfo(logLoader) << QStringLiteral("[安装] OptiFine 安装完成: %1（profile 模式）").arg(versionId);
     emit progressChanged(2, m_totalSteps, "OptiFine 安装完成");
     emit finished(true, QString());
@@ -2412,6 +2424,13 @@ void ModLoaderInstaller::installLegacy2(const QByteArray& jarData, const QJsonOb
         jf2.close();
     }
 
+    if (!installedVersionJarReady()) {
+        qCCritical(logLoader) << QStringLiteral("[安装] Legacy 2 核心 JAR 未生成: %1").arg(m_installName);
+        m_syncInstallRunning = false;
+        emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+        m_running = false;
+        return;
+    }
     qCInfo(logLoader) << QStringLiteral("[安装] Legacy 2 安装完成: %1").arg(m_installName);
     m_syncInstallRunning = false;
     emit finished(true, QString());
@@ -2580,6 +2599,13 @@ void ModLoaderInstaller::installLegacy1(const QByteArray& jarData, const QJsonOb
         jf.close();
     }
 
+    if (!installedVersionJarReady()) {
+        qCCritical(logLoader) << QStringLiteral("[安装] Legacy 1 核心 JAR 未生成: %1").arg(m_installName);
+        m_syncInstallRunning = false;
+        emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+        m_running = false;
+        return;
+    }
     qCInfo(logLoader) << QStringLiteral("[安装] Legacy 1 安装完成: %1（%2 个库）").arg(m_installName).arg(libs.size());
     m_syncInstallRunning = false;
     emit finished(true, QString());
@@ -3975,6 +4001,15 @@ void ModLoaderInstaller::finalizeBootstrapperInstall()
         }
     }
 
+    // 核心 JAR 产物断言：缺了就不能报成功（用户看到「安装完成」后启动报核心 Jar 缺失）。
+    if (!installedVersionJarReady()) {
+        const QString jarP = versionsDir() + QStringLiteral("/") + m_installName
+            + QStringLiteral("/") + m_installName + QStringLiteral(".jar");
+        qCCritical(logLoader) << QStringLiteral("[安装] 核心 JAR 未生成，安装失败: %1").arg(jarP);
+        emit finished(false, QStringLiteral("核心 JAR 未生成（缺少版本主文件）"));
+        m_running = false;
+        return;
+    }
     emit finished(true, QString());
     m_running = false;
 }
@@ -4201,6 +4236,15 @@ void ModLoaderInstaller::fabricStep3_writeVersion(const QByteArray& profileData)
     }, [this]() {
         qCInfo(logLoader) << QStringLiteral("[安装] Fabric 版本 JSON: %1")
             .arg(m_gameDir + QStringLiteral("/versions/") + m_installName);
+        // Fabric 的版本 JSON 不含 inheritsFrom（已压平）→ 版本主文件必须真实存在，
+        // 复制原版 jar 失败时不能报成功（旧实现只看日志里的 jarCopied=false 就放行）。
+        if (!installedVersionJarReady()) {
+            qCCritical(logLoader) << QStringLiteral("[安装] Fabric 核心 JAR 未生成: %1/versions/%2/%2.jar")
+                .arg(m_gameDir, m_installName);
+            emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+            m_running = false;
+            return;
+        }
         emit progressChanged(3, m_totalSteps, "Fabric 安装完成");
         emit finished(true, QString());
         m_running = false;
@@ -4697,6 +4741,14 @@ static QJsonObject flattenVersionJson(const QString& gameDir, QJsonObject child)
 // ============================================================
 // Helper: Resolve version ID to actual directory path
 // ============================================================
+bool ModLoaderInstaller::installedVersionJarReady() const
+{
+    if (m_installName.isEmpty()) return false;
+    const QFileInfo fi(versionsDir() + QStringLiteral("/") + m_installName
+                       + QStringLiteral("/") + m_installName + QStringLiteral(".jar"));
+    return fi.exists() && fi.isFile() && fi.size() > 0;
+}
+
 QString ModLoaderInstaller::findVersionDir(const QString& versionId) const
 {
     QString directPath = m_gameDir + QStringLiteral("/versions/") + versionId;

@@ -191,7 +191,7 @@ void HttpClient::DownloadHandle::abortInFlightReplies()
 bool HttpClient::DownloadHandle::isActive() const
 {
     QMutexLocker lock(&m_mutex);
-    return !m_aborted && !m_replies.isEmpty();
+    return !m_aborted && (!m_replies.isEmpty() || m_pending > 0);
 }
 
 void HttpClient::abortDownload(DownloadHandle* handle)
@@ -460,6 +460,37 @@ void HttpClient::startSingle(const QString& url, const QString& savePath,
             // HTTP 206 Partial Content is success for Range requests
             const bool httpOk = networkOk && (status == 200 || (resumeFrom > 0 && status == 206));
             if (httpOk) {
+                // ── 2026-12-17：续传时服务器忽略 Range 返回 200 全量 ──
+                // tmp 里原本已有 resumeFrom 字节前缀（上次为续传 Append 准备），这次
+                // 又把整个文件追加在后面 → 前缀+全量。旧实现当成功，无校验的调用方拿到
+                // 损坏文件。这里把前面 resumeFrom 字节剥掉，只保留本次的完整响应体。
+                if (resumeFrom > 0 && status == 200) {
+                    const QString fixPath = tmpPath + QStringLiteral(".resume200");
+                    bool fixed = false;
+                    QFile in(tmpPath);
+                    QFile out(fixPath);
+                    if (in.open(QIODevice::ReadOnly) && in.seek(resumeFrom) && out.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                        fixed = true;
+                        char buf[1 << 16];
+                        for (;;) {
+                            const qint64 n = in.read(buf, sizeof(buf));
+                            if (n <= 0) break;
+                            if (out.write(buf, n) != n) { fixed = false; break; }
+                        }
+                        out.close();
+                    }
+                    in.close();
+                    if (fixed) {
+                        QFile::remove(tmpPath);
+                        fixed = QFile::rename(fixPath, tmpPath);
+                    }
+                    if (!fixed) {
+                        QFile::remove(fixPath);
+                        QFile::remove(tmpPath);
+                        if (*sharedDone) (*sharedDone)(false, QStringLiteral("续传响应全量回退失败"));
+                        return;
+                    }
+                }
                 // 完整性校验（size + sha1）
                 QString verifyErr;
                 if (!verifyFile(tmpPath, expectedSize, expectedSha1, &verifyErr)) {
@@ -795,8 +826,8 @@ void HttpClient::runChunked(const QString& finalUrl, qint64 total,
                 stallTimer->deleteLater();
                 if (handle) handle->onReplyFinished(reply);
                 const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-                const bool ok = (reply->error() == QNetworkReply::NoError) && status == 206;
-                const QString errStr = reply->errorString();
+                bool ok = (reply->error() == QNetworkReply::NoError) && status == 206;
+                QString errStr = reply->errorString();
                 const QByteArray data = *shardData;
                 reply->deleteLater();
 
@@ -804,12 +835,28 @@ void HttpClient::runChunked(const QString& finalUrl, qint64 total,
 
                 if (ctx->failed || ctx->finished) return;
 
+                // 2026-12-17：分片长度必须严格等于请求区间。旧实现只信 status==206：
+                // 对端截断响应（body 短于 end-start+1）时会按偏移写入 → 文件中间留零洞，
+                // doneFlags 仍置真、总大小恰好=total → 无校验调用方拿到 done(true) 的坏文件。
+                const qint64 wantLen = qMin(chunk, total - start);
+                if (ok && data.size() != wantLen) {
+                    qCWarning(logDownload).noquote()
+                        << QStringLiteral("[驿道] 分片%1/%2 长度不符 期望=%3 实收=%4，按失败重试")
+                               .arg(i + 1).arg(shards).arg(wantLen).arg(data.size());
+                    ok = false;
+                    errStr = QStringLiteral("分片长度不符 %1/%2").arg(data.size()).arg(wantLen);
+                }
+
                 if (!ok && *slowAborted) {
                     // 慢片看门狗 abort：换连接重试（不消耗失败预算，2026-08-10）
                     *slowAborted = 0;
                     qCInfo(logDownload).noquote()
                         << QStringLiteral("[驿道] 分片%1/%2 龟速换连接重试").arg(i + 1).arg(shards);
-                    QTimer::singleShot(500, this, [startShard, i]() { (*startShard)(i); });
+                    if (handle) handle->addPending();
+                    QTimer::singleShot(500, this, [startShard, i, handle]() {
+                        if (handle) handle->removePending();
+                        (*startShard)(i);
+                    });
                     return;
                 }
 
@@ -822,7 +869,11 @@ void HttpClient::runChunked(const QString& finalUrl, qint64 total,
                             << QStringLiteral("[驿道] 分片%1/%2 重试(%3) %4")
                                    .arg(i + 1).arg(shards).arg(retried + 1).arg(errStr);
                         // 重试退避 500ms（对齐夸父 kRetryBackoffMs），避免并发重发加剧拥塞
-                        QTimer::singleShot(500, this, [startShard, i]() { (*startShard)(i); });
+                        if (handle) handle->addPending();
+                        QTimer::singleShot(500, this, [startShard, i, handle]() {
+                            if (handle) handle->removePending();
+                            (*startShard)(i);
+                        });
                         return;
                     }
                     finishChunk(i, start, data, false,

@@ -32,6 +32,9 @@ struct MirrorSource {
     QString libraryBase;
     QString jarHost;
     bool isDefault = false;
+    /// 是否是 Mojang 官方源。判断必须用这个稳定标志，**不能**拿 name 与 tr("Mojang 官方")
+    /// 比较——非中文界面下 tr() 返回译文而 name 仍是中文常量，比较恒不等 → 官方源被当成镜像。
+    bool official = false;
 
     // BMCLAPI 协议合规相关
     QString healthCheckUrl;     // 用于镜像健康检测的探测 URL
@@ -137,6 +140,9 @@ private:
         QString fullPath;
         QString expectedSha1;
         QString label;
+        /// 期望字节数（来自版本 JSON，0 = 未知）。sha1 缺失时退化比对大小；
+        /// 两者都有时也校验大小，避免「sha1 为空 → 只查存在」的假通过。
+        qint64 expectedSize = 0;
     };
     QVector<VerifyItem> collectVerifyItems(const QJsonObject& versionJson,
                                             const QString& versionId);

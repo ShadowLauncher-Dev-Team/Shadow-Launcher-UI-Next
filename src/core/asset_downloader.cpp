@@ -25,6 +25,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QSaveFile>
 #include <QCryptographicHash>
 #include <QUrl>
 #include <QLoggingCategory>
@@ -151,6 +152,13 @@ void AssetDownloader::startDownload(const QVector<AssetTask>& tasks, int maxConc
     m_pendingPreCheck.clear();
     m_dnsToResolve.clear();
     m_hostStats.clear();  // Clear stale degradation from previous runs
+    m_rangeProbe.clear(); // 上一轮的分片探测结果不沿用（不同任务/网络）
+    // 2026-12-17：复用时必须清零的异步计数 —— 旧实现只清了一部分：
+    // cancel() 的 m_ioPool.clear() 会丢掉未启动的 IO worker（m_ioPending 已 ++ 却永不 --），
+    // 以及退避中的 retry 定时器（m_retryScheduled）也会拖住下一次运行。
+    m_ioPending.storeRelaxed(0);
+    m_retryScheduled = 0;
+    m_finishedEmitted = false;
 
     m_pendingQueue.clear();
     m_inFlight.clear();
@@ -463,10 +471,15 @@ void AssetDownloader::cancel()
     }
 
     m_ioPool.clear();
+    m_ioPending.storeRelaxed(0);
+    m_retryScheduled = 0;
 
     emit logMessage(QStringLiteral("[山海经] 下载已取消"));
     logState("cancelled");
-    emit allFinished(false, m_failedCount, m_failedFiles);
+    if (!m_finishedEmitted) {
+        m_finishedEmitted = true;
+        emit allFinished(false, m_failedCount, m_failedFiles);
+    }
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -523,6 +536,26 @@ void AssetDownloader::fireNext()
         // 扫全队列（锁竞争 + 静默空转，用户感知为卡死）。
         // 持续不可用超时由 accelTick 兜底失败收尾（kAllBlockedFailMs）。
         const qint64 nowB = QDateTime::currentMSecsSinceEpoch();
+        // 2026-12-17：只是「主机并发已满」不等于不可用。旧实现把两者混为一谈：
+        // 单主机上限 32、总并发 192 时，长文件占满槽位 >120s 就把队列剩余任务全判失败。
+        // 只有当所有候选 host 都处于 degraded 时才开始计「全拒」超时。
+        bool anyHostUsableButBusy = false;
+        {
+            QMutexLocker hlock(&m_hostMutex);
+            for (const auto& qt : m_pendingQueue) {
+                for (const auto& u : qt.mirrors) {
+                    auto hit = m_hostStats.find(extractHost(u));
+                    if (hit == m_hostStats.end() || !hit->degraded) {
+                        anyHostUsableButBusy = true;
+                        break;
+                    }
+                }
+                if (anyHostUsableButBusy) break;
+            }
+        }
+        if (anyHostUsableButBusy) {
+            return;   // 有可用主机只是忙：等在途请求释放槽位（完成回调会再 fireNext）
+        }
         if (m_allBlockedSinceMs == 0)
             m_allBlockedSinceMs = nowB;   // 记录全拒持续时长起点
         m_blockedUntilMs = nowB + kAllBlockedRetryMs;
@@ -539,8 +572,9 @@ void AssetDownloader::fireNext()
         return;
     }
 
-    // 成功派发 → 清零全拒持续计时（2026-08-05）
+    // 成功派发 → 清零全拒持续计时 + 冷却（2026-12-17：旧实现不清冷却，成功派发后仍被挡）
     m_allBlockedSinceMs = 0;
+    m_blockedUntilMs = 0;
 
     // ── 空闲槽驱动分片：够大 + 有空槽 + host 认 Range → 直接切段并发 ──
     // 放在这里而不是"收尾阶段"才做，是因为空槽出现在任何时刻：
@@ -758,6 +792,20 @@ void AssetDownloader::onReplyFinished(QNetworkReply* reply)
         }
     }
 
+    // 无 SHA1 的任务（部分镜像/旧接口）至少校验长度：旧实现只信 reply->error()，
+    // 声明 8MB 实收 4MB 的截断响应会原样落盘并计成功。
+    if (task.sha1.isEmpty() && task.size > 0 && data.size() != task.size) {
+        int nextIdx = ift.mirrorIndex + 1;
+        if (nextIdx < task.mirrors.size()) {
+            AssetTask retryTask = task;
+            retryTask.mirrors = task.mirrors.mid(nextIdx);
+            m_pendingQueue.prepend(retryTask);
+            fireNext();
+        } else {
+            retryOrFail(task, QStringLiteral("响应长度不符 %1/%2").arg(data.size()).arg(task.size));
+        }
+        return;
+    }
     // SHA1 verification — must pass before any I/O or counting.
     // This is the definitive SHA1 check. The I/O worker only writes to disk.
     if (!task.sha1.isEmpty()) {
@@ -883,6 +931,7 @@ void AssetDownloader::probeRangeSupport(const QVector<AssetTask>& tasks)
 bool AssetDownloader::tryStartShard(const AssetTask& task, int mirrorIndex)
 {
     if (m_state != Running) return false;
+    if (task.noShard) return false;
     if (task.size < kSegMinBytes || task.sha1.isEmpty()) return false;
     if (m_shards.contains(shardKeyOf(task))) return false;
     const QString host = extractHost(task.mirrors.value(mirrorIndex));
@@ -1120,9 +1169,11 @@ void AssetDownloader::finalizeShard(const QString& key)
         m_wastedBytes.fetchAndAddRelaxed(whole.size());
         qCWarning(logAsset) << QStringLiteral("  [山海经] [分片] %1 合并尺寸不符 %2/%3，回退单连接重下")
             .arg(st.task.sha1.left(12)).arg(whole.size()).arg(st.total);
+        // 2026-12-17：旧实现只 prepend 回队列不计轮次、不降级 → tryStartShard 仍判
+        // rangeOk==1 再次分片 → 校验失败又回队列，无限重下。现在置 noShard 并计一轮重试。
         AssetTask t = st.task;
-        m_pendingQueue.prepend(t);
-        if (!m_accelTimer->isActive()) m_accelTimer->start();
+        t.noShard = true;
+        retryOrFail(t, QStringLiteral("分片合并尺寸不符"));
         return;
     }
     if (!st.task.sha1.isEmpty() && ShadowLauncher::sha1Hex(whole) != st.task.sha1) {
@@ -1130,8 +1181,8 @@ void AssetDownloader::finalizeShard(const QString& key)
         qCWarning(logAsset) << QStringLiteral("  [山海经] [分片] %1 SHA1 校验失败（浪费 %2），回退单连接重下")
             .arg(st.task.sha1.left(12)).arg(fmtSize(whole.size()));
         AssetTask t = st.task;
-        m_pendingQueue.prepend(t);
-        if (!m_accelTimer->isActive()) m_accelTimer->start();
+        t.noShard = true;
+        retryOrFail(t, QStringLiteral("分片 SHA1 校验失败"));
         return;
     }
 
@@ -1681,6 +1732,7 @@ void AssetDownloader::finishDownload(const AssetTask& task, bool success)
 
 void AssetDownloader::checkAllFinished()
 {
+    if (m_finishedEmitted) return;
     if (m_state != Running && m_state != Cancelled) return;
     if (!m_pendingQueue.isEmpty() || !m_inFlight.isEmpty() || !m_pendingPreCheck.isEmpty()) return;
     if (m_preCheckQueued > 0) return;
@@ -1703,6 +1755,7 @@ void AssetDownloader::checkAllFinished()
 
     if (m_state == Cancelled) {
         emit logMessage(QStringLiteral("[山海经] 下载已取消"));
+        m_finishedEmitted = true;
         emit allFinished(false, m_failedCount, m_failedFiles);
     } else {
         bool ok = (m_failedCount == 0);
@@ -1724,6 +1777,7 @@ void AssetDownloader::checkAllFinished()
                             .arg(m_cacheHitCount)
                             .arg(m_failedCount)
                             .arg(m_emaMbps, 0, 'f', 1));
+        m_finishedEmitted = true;
         emit allFinished(ok, m_failedCount, m_failedFiles);
         logState("all done");
     }
@@ -1977,13 +2031,18 @@ public:
         // This worker only writes verified data to disk.
         bool writeOk = false;
         {
-            QFile f(task.savePath);
+            // 2026-12-17：改 QSaveFile（临时文件 + commit 原子替换），并校验写入字节数。
+            // 旧实现直接 WriteOnly 写最终路径且不看 f.write() 返回值：短写/磁盘满/取消
+            // 打断都会把半截文件留在最终路径并计为成功。
+            QSaveFile f(task.savePath);
             if (f.open(QIODevice::WriteOnly)) {
-                f.write(data);
-                f.close();
-                // Write results are logged via finishDownload signal; keep lightweight here.
-        // qCDebug is available for per-file debugging.
-                writeOk = true;
+                const qint64 n = f.write(data);
+                writeOk = (n == data.size()) && f.commit();
+                if (!writeOk) {
+                    f.cancelWriting();
+                    qCWarning(logAsset) << QStringLiteral("  [山海经] 写入不完整/提交失败 %1: 写入 %2/%3")
+                        .arg(task.sha1, QString::number(n), QString::number(data.size()));
+                }
             } else {
                 qCWarning(logAsset) << QStringLiteral("  [山海经] 写入失败 %1: %2").arg(task.sha1, f.errorString());
             }
@@ -2040,19 +2099,21 @@ public:
             // Files.isRegularFile（FileDownloadTask 的 caching 分支）。
             // 注意：**下载完成后的 SHA1 校验不变**（onReplyFinished 里那一层还在），
             // 所以首次下载的数据完整性不受影响，这里省掉的是「已存在文件」的重校验。
+            // 2026-12-17：恢复 SHA1 校验。尺寸相同但内容坏/半截的文件（例如上次下载被
+            // 打断或磁盘问题）旧实现直接当缓存命中，永远不会重下。SHA1 为空时退化为尺寸比对。
             const QFileInfo fi(targetPath);
-            if (fi.exists() && fi.isFile() && task.size > 0 && fi.size() == task.size) {
-                sha1Match = true;
-            } else {
-            QFile f(targetPath);
-            if (f.open(QIODevice::ReadOnly)) {
-                QCryptographicHash hash(QCryptographicHash::Sha1);
-                hash.addData(&f);
-                f.close();
-                if (hash.result().toHex() == task.sha1) {
-                    sha1Match = true;
+            if (fi.exists() && fi.isFile() && fi.size() > 0) {
+                if (task.sha1.isEmpty()) {
+                    sha1Match = (task.size <= 0 || fi.size() == task.size);
+                } else if (fi.size() == task.size || task.size <= 0) {
+                    QFile f(targetPath);
+                    if (f.open(QIODevice::ReadOnly)) {
+                        QCryptographicHash hash(QCryptographicHash::Sha1);
+                        hash.addData(&f);
+                        f.close();
+                        sha1Match = (hash.result().toHex() == task.sha1);
+                    }
                 }
-            }
             }
         }
         // If hit came from a fallback cache path, copy to working dir

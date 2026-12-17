@@ -293,8 +293,11 @@ VersionBackend::VersionBackend(QObject* parent)
                 m_autoRepairVersionId.clear();
                 qCInfo(logVersion) << QStringLiteral("自动修复无需修复 版本=%1").arg(ver);
 
+                bool hadMerged = false;
+                for (auto it = m_mergedContexts.constBegin(); it != m_mergedContexts.constEnd(); ++it)
+                    if (it.value() && it.value()->mcVersion == ver && !it.value()->mcDownloadDone) { hadMerged = true; break; }
                 driveMergedAfterRepair(ver);   // merged：驱动继续（loader 流程）
-                emit installFinished(true);
+                if (!hadMerged) emit installFinished(true);
 
             } else if (!m_failedPathsCache.isEmpty()) {
 
@@ -334,6 +337,9 @@ VersionBackend::VersionBackend(QObject* parent)
 
             qCInfo(logVersion) << QStringLiteral("自动修复%1 版本=%2").arg(allPassed ? QStringLiteral("成功") : QStringLiteral("失败"), ver);
 
+                bool hadMerged = false;
+                for (auto it = m_mergedContexts.constBegin(); it != m_mergedContexts.constEnd(); ++it)
+                    if (it.value() && it.value()->mcVersion == ver && !it.value()->mcDownloadDone) { hadMerged = true; break; }
                 if (allPassed)
                     driveMergedAfterRepair(ver);   // merged：修复成功 → 驱动继续
                 else {
@@ -347,7 +353,7 @@ VersionBackend::VersionBackend(QObject* parent)
                         }
                     }
                 }
-            emit installFinished(allPassed);
+            if (!hadMerged) emit installFinished(allPassed);
 
         }
 
@@ -928,8 +934,14 @@ void VersionBackend::installVersion(const QString& versionId)
             // ── If this MC download is for a merged install, redirect to temp dir ──
             QString mcDir = m_versionMgr->gameDir();
             for (auto cIt = m_mergedContexts.constBegin(); cIt != m_mergedContexts.constEnd(); ++cIt) {
-                if (cIt.value() && cIt.value()->mcVersion == versionId) {
-                    mcDir = cIt.value()->tempDir;
+                auto* cctx = cIt.value();
+                // 只重定向给「确实在等这次 MC 下载」的合并会话。旧实现只看 mcVersion：
+                // 残留的失败会话，或 MC 已下完但加载器还在装的会话，都会把**纯原版安装**
+                // 的下载吸进 tempDir；完成后纯原版分支认领不了（ctx->mcDownloadDone 已真）
+                // 却照样发 installComplete → gameDir 下根本没有核心 jar，tempDir 随后被删。
+                if (cctx && cctx->mcVersion == versionId && !cctx->mcDownloadDone
+                    && !cctx->failed && !cctx->installFailed && !cctx->tempDir.isEmpty()) {
+                    mcDir = cctx->tempDir;
                     qDebug() << "[install] Merged MC download redirected to temp:" << mcDir;
                     break;
                 }
@@ -2401,12 +2413,6 @@ void VersionBackend::onVersionDownloadFinished(bool success,
 
 
 
-    // ── Emit finished signal (per-download) ──
-
-    emit installFinished(success);
-
-
-
     // ── Update overall state ──
 
     // Snapshot whether this download belongs to a merged install BEFORE
@@ -2458,6 +2464,16 @@ void VersionBackend::onVersionDownloadFinished(bool success,
                 finalizeMergedFailure(ctx->installId, ctx->errorMessage);
             }
         }
+    }
+
+    // ── Emit installFinished (per-download) ──
+    // 2026-12-17：合并安装（整合包/手动装加载器）里这次「完成」只是 MC 部分下完，
+    // 加载器还在装、版本 JAR 还没生成。旧实现在此之前就 emit installFinished(true)，
+    // 整合包任务把它当整条链路完成 → 立刻写纯原版 JSON 兜底 / 报导入完成，造成
+    // 「核心 jar 没下/版本 JSON 错」。合并安装的 installFinished 只由 finishInstall
+    // （整条链路完成）或 finalizeMergedFailure（失败）发出。
+    if (!isMergedInstall) {
+        emit installFinished(success);
     }
 
     // Emit installComplete for non-merged installs ONLY.
@@ -9394,6 +9410,26 @@ static bool copyRecursiveMissing(const QString& srcDir, const QString& dstDir)
         const QString dstPath = dstDir + QStringLiteral("/") + relPath;
         if (it.fileInfo().isDir()) {
             QDir().mkpath(dstPath);
+        } else if (QFileInfo::exists(dstPath) && !it.fileInfo().isDir()) {
+            // 目标已存在：大小一致视为已就绪；大小不一致说明是上次中断留下的
+            // 空/半截产物（例如 0 字节核心 jar）→ 删掉用本次已验证的源文件覆盖。
+            const qint64 srcSize = it.fileInfo().size();
+            const qint64 dstSize = QFileInfo(dstPath).size();
+            if (srcSize == dstSize) continue;
+            qCWarning(logVersion) << QStringLiteral("[安装] 目标已存在但大小不符，替换: %1 (源 %2 B / 现有 %3 B)")
+                .arg(dstPath).arg(srcSize).arg(dstSize);
+            if (!QFile::remove(dstPath)) continue;
+            QDir().mkpath(QFileInfo(dstPath).absolutePath());
+            if (!QFile::copy(it.filePath(), dstPath)) {
+                qCWarning(logVersion) << QStringLiteral("[安装] 文件覆盖失败: %1").arg(it.filePath());
+                return false;
+            }
+            if (QFileInfo(dstPath).size() != srcSize) {
+                qCCritical(logVersion) << QStringLiteral("[安装] 文件复制校验失败: %1 源 %2 字节 ≠ 目标 %3 字节，删除残缺文件")
+                    .arg(dstPath).arg(srcSize).arg(QFileInfo(dstPath).size());
+                QFile::remove(dstPath);
+                return false;
+            }
         } else if (!QFileInfo::exists(dstPath)) {
             QDir().mkpath(QFileInfo(dstPath).absolutePath());
             const qint64 srcSize = it.fileInfo().size();
@@ -9437,7 +9473,8 @@ MergedInstallContext* VersionBackend::createMergedContext(const QString& install
     QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
     ctx->tempDir = QDir::tempPath() + QStringLiteral("/shadow-merged-") + uuid;
     for (auto cIt = m_mergedContexts.constBegin(); cIt != m_mergedContexts.constEnd(); ++cIt) {
-        if (cIt.value() && cIt.value()->mcVersion == mcVersion && !cIt.value()->tempDir.isEmpty()) {
+        if (cIt.value() && cIt.value()->mcVersion == mcVersion && !cIt.value()->tempDir.isEmpty()
+            && !cIt.value()->installFailed && !cIt.value()->failed) {
             ctx->tempDir = cIt.value()->tempDir;
             qDebug() << "[install] Shared temp dir" << ctx->tempDir << "for MC" << mcVersion;
             break;
@@ -9573,6 +9610,22 @@ MergedInstallContext* VersionBackend::createMergedContext(const QString& install
                         qCWarning(logVersion) << QStringLiteral("[安装] 资源文件拷贝校验失败: %1").arg(srcAssets);
                     } else {
                         qDebug() << "[install] Copied assets (missing only):" << srcAssets;
+                    }
+                }
+
+                // ── 产物断言（2026-12-17）：成功前必须确认核心 JAR 与版本 JSON 都在 ──
+                // 加载器安装器各路径旧实现会在「没找到原版核心 / 复制失败」时只打 warning
+                // 仍 emit finished(true)。这里做最后一道闸：缺任一关键产物 → 走失败分支，
+                // 绝不允许「安装完成」后启动才报「核心 Jar 未找到」。
+                if (copyOk && QDir(dstVer).exists()) {
+                    const QFileInfo jarFi(dstVer + QStringLiteral("/") + installId + QStringLiteral(".jar"));
+                    const QFileInfo jsonFi(dstVer + QStringLiteral("/") + installId + QStringLiteral(".json"));
+                    if (!jarFi.exists() || !jarFi.isFile() || jarFi.size() <= 0
+                        || !jsonFi.exists() || !jsonFi.isFile() || jsonFi.size() <= 0) {
+                        copyOk = false;
+                        qCCritical(logVersion) << QStringLiteral("[安装] 安装产物不完整: jar=%1(%2B) json=%3(%4B)")
+                            .arg(jarFi.exists() ? 1 : 0).arg(jarFi.size())
+                            .arg(jsonFi.exists() ? 1 : 0).arg(jsonFi.size());
                     }
                 }
 

@@ -1941,6 +1941,10 @@ cleanup:
             // Count self as done (its state was set above before goto)
         }
         allDone = allDone && file->state < 3;
+        // 2026-12-17：自己是失败分片（state=4）时必须计入 anyFailed。旧代码只看「其它」
+        // 分片：单片/最后失败的那片自己走到这里时 anyFailed 仍为 false → 跳过下面的
+        // 「分片失败重下」直接判整个文件失败（镜像单连接下载失败一次就整文件报废/重来）。
+        if (th->state == 4) anyFailed = true;
     }
 
     if (allDone) {

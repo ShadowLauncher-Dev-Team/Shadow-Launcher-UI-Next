@@ -54,6 +54,9 @@ public:
         // 现在在下载阶段内重试（多轮 + 退避 + 回退到完整镜像表）。
         int retryRound = 0;
         QStringList originalMirrors;   // 完整镜像表（镜像轮转时 mirrors 会被裁剪）
+        // 分片合并尺寸/SHA1 校验失败后置位：该任务剩余重试一律走单连接，
+        // 否则 tryStartShard 仍看 m_rangeProbe==1 → 无限重下（2026-12-17）。
+        bool noShard = false;
     };
 
     explicit AssetDownloader(QObject* parent = nullptr);
@@ -396,6 +399,7 @@ private:
     // 已排队但尚未入队重试的任务数：退避等待期间队列是空的，
     // 若不拦住 checkAllFinished 会误判「全部完成」（进度虚高到 100%）。
     int  m_retryScheduled = 0;
+    bool m_finishedEmitted = false;   // allFinished 只发一次（cancel + IO 回调重复发射）
     static constexpr int kMaxRetryRounds = 3;   // 含首次共 3 轮
 
     // ── Stats ──

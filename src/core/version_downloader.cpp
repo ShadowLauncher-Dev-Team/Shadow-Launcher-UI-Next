@@ -65,6 +65,7 @@ MirrorSource MirrorSource::mojang()
     m.resourceBase   = QStringLiteral("https://resources.download.minecraft.net");
     m.libraryBase    = QStringLiteral("https://libraries.minecraft.net");
     m.jarHost        = QStringLiteral("launcher.mojang.com");
+    m.official       = true;
     m.healthCheckUrl = QStringLiteral("https://launchermeta.mojang.com/");
     // Mojang 官方源不需要标注
     return m;
@@ -1083,7 +1084,7 @@ void VersionDownloader::collectTasks(const QJsonObject& versionJson,
         // ── Primary URL ──
         // BMCLAPI etc: use /version/ endpoint (works via mirror jarHost)
         // Mojang 官方: launcher.mojang.com is DEAD (2023 retired), use origUrl (piston-data) instead
-        const QString primaryUrl = (m_mirror.name == tr("Mojang 官方"))
+        const QString primaryUrl = (m_mirror.official)
             ? origUrl
             : jarUrl;
 
@@ -1098,14 +1099,14 @@ void VersionDownloader::collectTasks(const QJsonObject& versionJson,
         QStringList jarMirrors;
         // For non-Mojang mirrors: primary is BMCLAPI /version/, add dead launcher.mojang as 3rd+ resort only
         // For Mojang mirror: primary is piston-data, skip jarUrl (launcher.mojang is dead)
-        if (m_mirror.name != tr("Mojang 官方")) {
+        if (!m_mirror.official) {
             jarMirrors << jarUrl;
         }
         if (!jarMirrors.contains(origUrl))
             jarMirrors << origUrl;
         // Also add any alternate mirror /version/ endpoints
         for (const MirrorSource& m : MirrorSource::allMirrors()) {
-            if (m.name != m_mirror.name && m.name != tr("Mojang 官方")) {
+            if (m.name != m_mirror.name && !m.official) {
                 QString altUrl = QStringLiteral("https://%1/version/%2/%3")
                                      .arg(m.jarHost, versionId, origFileName);
                 if (!jarMirrors.contains(altUrl))
@@ -1136,7 +1137,7 @@ void VersionDownloader::collectTasks(const QJsonObject& versionJson,
     assetMirrorBases << m_mirror.resourceBase;
     // Alternate mirrors, excluding Mojang official
     for (const MirrorSource& m : MirrorSource::allMirrors()) {
-        if (m.name != m_mirror.name && m.name != tr("Mojang 官方")) {
+        if (m.name != m_mirror.name && !m.official) {
             if (!assetMirrorBases.contains(m.resourceBase))
                 assetMirrorBases << m.resourceBase;
         }
@@ -1407,7 +1408,7 @@ void VersionDownloader::addLibraryTasks(const QJsonObject& lib,
         QStringList libMirrors;
         libMirrors << url;  // Mojang direct (original URL)
         for (const MirrorSource& m : MirrorSource::allMirrors()) {
-            if (m.name != m_mirror.name && m.name != tr("Mojang 官方")) {
+            if (m.name != m_mirror.name && !m.official) {
                 // Replace the Mojang library host with the alternate mirror's libraryBase
                 QString altUrl = QString(url).replace(
                     QStringLiteral("https://libraries.minecraft.net"),
@@ -1454,7 +1455,7 @@ void VersionDownloader::addLibraryTasks(const QJsonObject& lib,
 QString VersionDownloader::buildMirrorUrl(const QString& originalUrl,
                                            const QString& kind) const
 {
-    if (originalUrl.isEmpty() || m_mirror.name == tr("Mojang 官方"))
+    if (originalUrl.isEmpty() || m_mirror.official)
         return originalUrl;
 
     // Replace the full Mojang URL prefix (scheme+host) with the mirror's base URL.
@@ -1505,9 +1506,17 @@ VersionDownloader::collectVerifyItems(const QJsonObject& versionJson,
     int approxTotal = 1;  // client.jar
 
     // 1. client.jar
-    items.append({versionDir + QStringLiteral("/") + versionId + QStringLiteral(".jar"),
-                  QString(),
-                  QStringLiteral("versions/%1/%1.jar").arg(versionId)});
+    // 2026-12-17：核心 jar 以前只查「存在」不校验 SHA1/大小 —— FileDownloader 失败后
+    // 旧的 0 字节/半截 jar 还在原地，完整性校验照样通过 → 安装报成功但核心 jar 是坏的
+    // （启动时才报「核心 Jar 缺失/损坏」）。这里把 downloads.client 的 sha1/size 带进来。
+    {
+        const QJsonObject client = versionJson.value(QStringLiteral("downloads")).toObject()
+                                               .value(QStringLiteral("client")).toObject();
+        items.append({versionDir + QStringLiteral("/") + versionId + QStringLiteral(".jar"),
+                      client.value(QStringLiteral("sha1")).toString(),
+                      QStringLiteral("versions/%1/%1.jar").arg(versionId),
+                      static_cast<qint64>(client.value(QStringLiteral("size")).toDouble())});
+    }
 
     // 2. Libraries
     QJsonArray libraries = versionJson.value(QStringLiteral("libraries")).toArray();
@@ -1523,7 +1532,8 @@ VersionDownloader::collectVerifyItems(const QJsonObject& versionJson,
                 QString path = art.value(QStringLiteral("path")).toString();
                 items.append({m_minecraftDir + QStringLiteral("/libraries/") + path,
                               art.value(QStringLiteral("sha1")).toString(),
-                              QStringLiteral("libraries/%1").arg(path)});
+                              QStringLiteral("libraries/%1").arg(path),
+                              static_cast<qint64>(art.value(QStringLiteral("size")).toDouble())});
                 collected++;
             }
         };
@@ -1810,8 +1820,14 @@ void VersionDownloader::AsyncVerifyWorker::process() {
                 if (i >= total) return;
                 const auto& item = items->at(i);
                 QString label, path;
-                if (!QFileInfo::exists(item.fullPath)) {
+                const QFileInfo fi(item.fullPath);
+                if (!fi.exists() || !fi.isFile()) {
                     label = item.label;
+                    path = item.fullPath;
+                } else if (fi.size() <= 0
+                           || (item.expectedSize > 0 && fi.size() != item.expectedSize)) {
+                    // 0 字节 / 大小不符：半截文件不得算通过（sha1 为空时这是唯一判据）
+                    label = item.label + QStringLiteral(" (大小)");
                     path = item.fullPath;
                 } else if (!item.expectedSha1.isEmpty()) {
                     const QString actual = VersionDownloader::AsyncVerifyWorker::sha1FileFast(item.fullPath);

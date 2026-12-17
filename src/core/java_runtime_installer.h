@@ -148,6 +148,7 @@ private:
     bool m_scanThreadRunning = false;
     bool m_waitingForScan = false;
     bool m_retriedThisRound = false;   // 当前版本已自动重试过（每个版本仅重试 1 次）
+    bool m_internalRetry = false;      // 自动重试的内部再入：不得把用户取消标志复位
     int m_lastFailedMajor = 0;
     int m_currentStep = 0;
     QString m_statusText;

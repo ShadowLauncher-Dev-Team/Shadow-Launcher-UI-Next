@@ -88,9 +88,14 @@ public:
         /// abort() 会置 m_aborted，而 finishAll 的降级条件与 startSingle 的取消短路
         /// 都以 m_aborted 判"用户取消"，一置就永远降不了级（旧实现正是这样成为死代码）。
         void abortInFlightReplies();
+        /// 退避等待中的重试（尚未发请求）：isActive() 在等待窗口内仍须为 true，
+        /// 否则外层看门狗会把「等重试」误判为任务已结束而撤掉兜底（2026-12-17）。
+        void addPending() { QMutexLocker lock(&m_mutex); ++m_pending; }
+        void removePending() { QMutexLocker lock(&m_mutex); if (m_pending > 0) --m_pending; }
         friend class HttpClient;
         QVector<QNetworkReply*> m_replies;
         mutable QMutex m_mutex;
+        int m_pending = 0;
         bool m_aborted = false;
     };
 

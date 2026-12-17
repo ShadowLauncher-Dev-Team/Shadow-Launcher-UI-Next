@@ -79,8 +79,8 @@ static QString safeZipEntryPath(const QString& entryName)
 // 目的：镜像里同时存在多个补丁版时，用数值挑最新，而不是字符串序（8u99 会排在 8u504 之后）。
 static QVector<int> parseJavaZipVersion(const QString& fileName)
 {
-    static const QRegularExpression re8(QStringLiteral("_(\d+)u(\d+)(?:b(\d+))?"));
-    static const QRegularExpression re9(QStringLiteral("_(\d+)\.(\d+)\.(\d+)"));
+    static const QRegularExpression re8(QStringLiteral("_(\\d+)u(\\d+)(?:b(\\d+))?"));
+    static const QRegularExpression re9(QStringLiteral("_(\\d+)\\.(\\d+)\\.(\\d+)"));
     QVector<int> v;
     auto m8 = re8.match(fileName);
     if (m8.hasMatch()) {
@@ -352,6 +352,16 @@ void JavaRuntimeInstaller::onInstallDone(int idx, bool ok, const QString& error,
             emit logMessage(tr("%1 安装失败（%2），正在自动重试...").arg(item.label, error));
             // 延迟 800ms 后重试（给网络/锁释放时间）
             QTimer::singleShot(800, this, [this, idx, item]() {
+                if (m_cancelled) {
+                    // 2026-12-17：退避窗口里用户取消 → 旧实现照常再入并复位取消标志，
+                    // 取消后仍然下载安装并报成功。
+                    emit finished(false, tr("Java 安装已取消"));
+                    m_running = false;
+                    m_jobActive = false;
+                    emit runningChanged();
+                    return;
+                }
+                m_internalRetry = true;
                 installJavaAsync(item.major, item.type,
                     [this, idx](bool ok2, const QString& err2, const QString& exe2) {
                         onInstallDone(idx, ok2, err2, exe2);
@@ -695,8 +705,12 @@ void JavaRuntimeInstaller::installJavaAsync(int majorVersion, const QString& typ
         return;
     }
     m_jobActive = true;
-    // 每次任务起点复位取消标志：否则上一次的取消会让本次解压在第一个条目就中止
-    m_cancelled = false;
+    if (!m_internalRetry) {
+        // 每次任务起点复位取消标志：否则上一次的取消会让本次解压在第一个条目就中止；
+        // 自动重试再入不进这里（不得把退避窗口里的用户取消冲掉）。
+        m_cancelled = false;
+    }
+    m_internalRetry = false;
     m_job = InstallJob{};
     m_job.major = majorVersion;
     m_job.type = type;
@@ -736,14 +750,8 @@ void JavaRuntimeInstaller::installJavaAsync(int majorVersion, const QString& typ
         finishJob(m_job.javaExe);
         return;
     }
-    // 存在但残缺/版本不符（上次解压中断残留：bin 解压了但 lib/modules 缺失）→ 删除重装
-    if (QFile::exists(m_job.javaExe)) {
-        qCWarning(logJava) << QStringLiteral("[Java安装] %1 缓存残缺（版本/完整性/类型校验失败），删除重装")
-                                  .arg(m_job.major);
-        QDir(m_job.javaDir).removeRecursively();
-    }
-
-    // 并发锁
+    // 并发锁（必须在任何删除/写入之前拿锁：旧实现在 tryLock 前就 removeRecursively，
+    // 另一个进程正持锁解压时会被删掉半成品 → 随机安装失败）。
     QDir().mkpath(QCoreApplication::applicationDirPath() + QStringLiteral("/java_cache"));
     m_job.lock = new QLockFile(QCoreApplication::applicationDirPath()
         + QStringLiteral("/java_cache/jdk-%1.lock").arg(majorVersion));
@@ -768,6 +776,12 @@ void JavaRuntimeInstaller::installJavaAsync(int majorVersion, const QString& typ
     if (lockedCacheValid) {
         finishJob(m_job.javaExe);
         return;
+    }
+    // 持锁后才允许删除残缺缓存（上次解压中断残留：bin 解压了但 lib/modules 缺失）
+    if (QFile::exists(m_job.javaExe)) {
+        qCWarning(logJava) << QStringLiteral("[Java安装] %1 缓存残缺（版本/完整性/类型校验失败），删除重装")
+                                  .arg(m_job.major);
+        QDir(m_job.javaDir).removeRecursively();
     }
     if (QFile::exists(m_job.javaExe)) {
         // 残缺（其他进程下载中断）→ 清理后继续自己装
@@ -1012,7 +1026,8 @@ void JavaRuntimeInstaller::failJob(const QString& error)
     // 清理残留：临时 zip（含 .part 分片）+ 半解压目录（避免下次检测到残缺 java.exe 误判"已安装"）
     QFile::remove(m_job.zipPath);
     QFile::remove(m_job.zipPath + QStringLiteral(".part"));
-    if (!m_job.javaDir.isEmpty()) {
+    if (!m_job.javaDir.isEmpty() && m_job.lock) {
+        // 只在本次确实持锁时清理；tryLock 失败时目录属于另一进程，不能删。
         QDir(m_job.javaDir).removeRecursively();
         qCInfo(logJava) << QStringLiteral("[Java安装] 已清理残留目录: %1").arg(m_job.javaDir);
     }

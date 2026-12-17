@@ -868,7 +868,9 @@ void ModpackInstallTask::onMcInstallFinished(bool ok)
         // ── 加载器失败（MC 已下载完成）：保留 MC + 模组成果，只重试加载器 ──
         if (loaderFailureRetryable()) {
             m_mcDone = false;   // 还原：MC+加载器路未最终完成，等重试后置 true
-            if (m_modsDone && m_loaderAutoRetryCount < 1) {
+            // 自动重试不再要求模组先下完：旧条件 m_modsDone 在模组还慢时直接跳过，
+            // m_mcDone=false 而 poll 已停 → 模组下完也等不到重试/终态，任务永久 busy。
+            if (m_loaderAutoRetryCount < 1) {
                 // 自动重试 1 次（网络抖动自动救回，模组/MC 不动）
                 ++m_loaderAutoRetryCount;
                 emit logLine(tr("加载器安装失败，正在自动重试（第 %1 次）…").arg(m_loaderAutoRetryCount));
@@ -1001,6 +1003,15 @@ void ModpackInstallTask::runFinalize()
         return;
     }
 
+    // 2026-12-17：带加载器的整合包绝不能用「纯原版 JSON 兜底」。那条兜底只在
+    // MC 部分提前发 installFinished 的竞态下被走到过：加载器 JSON/核心 JAR 还没写入，
+    // 兜底却写了一个 vanilla JSON 并报导入完成 → 版本缺加载器/缺核心 jar。
+    if (!m_meta.loaderType.isEmpty() || !m_meta.loaderVersion.isEmpty()) {
+        fail(tr("加载器版本配置未生成（%1），安装未完成，请重试")
+                 .arg(m_versionDir + QLatin1Char('/') + m_targetName + QLatin1String(".json")));
+        return;
+    }
+
     // 兜底：从 Mojang 清单取原版 JSON 改写 id（旧代码同思路，作为安全网保留）
     emit logLine(tr("未找到版本 JSON，尝试从原版清单补全…"));
     ensureVersionJsonFallback(0);
@@ -1008,6 +1019,10 @@ void ModpackInstallTask::runFinalize()
 
 void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
 {
+    if (!m_meta.loaderType.isEmpty() || !m_meta.loaderVersion.isEmpty()) {
+        fail(tr("加载器版本配置缺失，无法用原版配置替代（%1）").arg(m_targetName));
+        return;
+    }
     if (attempt > 2) {
         fail(tr("版本 JSON 缺失（%1），安装流程异常").arg(m_versionDir + QLatin1Char('/') + m_targetName + QLatin1String(".json")));
         return;
@@ -1089,6 +1104,23 @@ void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
 void ModpackInstallTask::completeImport()
 {
     emit logLine(tr("[追踪] completeImport 进入"));
+    // 成功前最后一道闸：核心 JAR 必须已落到目标版本目录且非空。
+    // 缺失/空文件绝不能报「导入完成」——用户随后启动只会看到「核心 Jar 未找到」。
+    {
+        const QStringList jarCands = {
+            m_versionDir + QLatin1Char('/') + m_targetName + QLatin1String(".jar"),
+            m_versionDir + QLatin1Char('/') + m_meta.mcVersion + QLatin1String(".jar")
+        };
+        bool jarOk = false;
+        for (const QString& jar : jarCands) {
+            const QFileInfo fi(jar);
+            if (fi.exists() && fi.isFile() && fi.size() > 0) { jarOk = true; break; }
+        }
+        if (!jarOk) {
+            fail(tr("核心 JAR 缺失或为空，整合包安装未完成"));
+            return;
+        }
+    }
     // 注册到版本列表（QML 版本页立即可见，不再出现 versions 空白）
     if (m_vb) {
         m_vb->refreshInstalled();
@@ -1182,6 +1214,9 @@ void ModpackInstallTask::startLoaderRetry()
         onMcInstallFinished(ok);
     }, Qt::UniqueConnection);
     m_installingMc = true;
+    // 2026-12-17：失败分支已停掉 m_mcPollTimer，重试时必须重新启动轮询兜底，
+    // 否则第二次 installFinished 若再丢失就再也没有兜底（永久 busy）。
+    if (m_mcPollTimer) m_mcPollTimer->start();
     emit progressChanged(m_progress, tr("重新安装加载器…"), {});
     emit stepChanged(tr("重新安装加载器"));
     m_vb->retryVersionInstall(m_mcSessionId);
