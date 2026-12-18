@@ -263,7 +263,8 @@ private:
     std::shared_ptr<DownloadThread> tryAddThread(std::shared_ptr<FileDownload> file);
     /// 尾程加速：慢速分片一分为二，新开连接并跑（老分片保留进度）
     std::shared_ptr<DownloadThread> trySplitSlowThread(std::shared_ptr<FileDownload> file,
-                                                       std::shared_ptr<DownloadThread> th);
+                                                       std::shared_ptr<DownloadThread> th,
+                                                       bool tailOnly = false);
     void launchWorker(std::shared_ptr<DownloadThread> th, std::shared_ptr<FileDownload> file);
     void runWorker(std::shared_ptr<DownloadThread> th, std::shared_ptr<FileDownload> file);
     bool mergeFile(std::shared_ptr<FileDownload> file);

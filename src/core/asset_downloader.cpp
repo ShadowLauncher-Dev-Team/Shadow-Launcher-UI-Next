@@ -54,6 +54,13 @@ namespace {
     constexpr int    kRateWindowMs     = 4000;   // 速率窗口 4s
     constexpr qint64 kMinRateBps       = 64 * 1024;  // 窗口内平均 < 64KB/s 判低速
     constexpr int    kMaxSlowStreak    = 5;      // 连续 5 窗口（20s）低速 → abort
+    // ── 2026-12-18：尾程（队列已空、只剩 ≤4 条单文件请求）单独收紧 ──
+    // 实测启动器真实冷装：最后 4 个资源请求落到备用节点后零速度，慢速看门狗要
+    // 4s×5=16s 才中止，资源阶段被单个文件从 ~16s 拖到 32s。尾程没有队列/带宽
+    // 竞争，4s 无任何字节即可判这条连接卡住换源；低速窗口也缩到 2s×2。
+    constexpr qint64 kTailZeroProgressMs = 4000;
+    constexpr int    kTailRateWindowMs   = 2000;
+    constexpr int    kTailMaxSlowStreak  = 2;
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
@@ -1295,6 +1302,18 @@ void AssetDownloader::watchdogTick()
         InFlight& w = wit.value();
         if (w.lastProgressMs <= 0) w.lastProgressMs = w.startMs;
         if (w.watchdogAborted) continue;   // 已 abort，等 finished 到达
+        // 尾程单文件请求：队列已空且只剩少量在途请求，没有带宽/队列竞争。
+        // 4 秒一个字节都没收到不必等满 16~30 秒；慢速窗口也按 2s×2 收紧。
+        const bool tailSingle = m_pendingQueue.isEmpty() && m_inFlight.size() <= 4
+            && w.shardKey.isEmpty() && !w.converting;
+        if (tailSingle && w.progressBytes == 0
+            && nowW - w.startMs >= kTailZeroProgressMs) {
+            w.watchdogAborted = true;
+            toAbort.append(wit.key());
+            qCWarning(logAsset) << QStringLiteral("  [山海经] 尾程无首包看门狗: %1 已等 %2ms 无字节，中止换源（镜像[%3]）")
+                .arg(w.task.sha1).arg(nowW - w.startMs).arg(w.mirrorIndex + 1);
+            continue;
+        }
         if (nowW - w.lastProgressMs >= kInFlightStallMs) {
             w.watchdogAborted = true;
             toAbort.append(wit.key());
@@ -1312,7 +1331,7 @@ void AssetDownloader::watchdogTick()
         if (w.rateWindowStartMs == 0) {
             w.rateWindowStartMs = nowW;
             w.rateWindowBytes = w.progressBytes;
-        } else if (nowW - w.rateWindowStartMs >= kRateWindowMs) {
+        } else if (nowW - w.rateWindowStartMs >= (tailSingle ? kTailRateWindowMs : kRateWindowMs)) {
             qint64 windowBytes = w.progressBytes - w.rateWindowBytes;
             qint64 windowMs = nowW - w.rateWindowStartMs;
             qint64 avgBps = (windowMs > 0) ? (windowBytes * 1000 / windowMs) : 0;
@@ -1320,11 +1339,12 @@ void AssetDownloader::watchdogTick()
             w.rateWindowBytes = w.progressBytes;
             if (avgBps < kMinRateBps) {
                 w.slowStreak++;
-                if (w.slowStreak >= kMaxSlowStreak) {
+                if (w.slowStreak >= (tailSingle ? kTailMaxSlowStreak : kMaxSlowStreak)) {
                     w.watchdogAborted = true;
                     toAbort.append(wit.key());
-                    qCWarning(logAsset) << QStringLiteral("  [山海经] 慢速拖流看门狗: %1 窗口均速 %2 KB/s 持续低速，中止换源（镜像[%3]）")
-                        .arg(w.task.sha1).arg(avgBps / 1024.0, 0, 'f', 0).arg(w.mirrorIndex + 1);
+                    qCWarning(logAsset) << QStringLiteral("  [山海经] 慢速拖流看门狗: %1 窗口均速 %2 KB/s 持续低速，中止换源（镜像[%3]）%4")
+                        .arg(w.task.sha1).arg(avgBps / 1024.0, 0, 'f', 0).arg(w.mirrorIndex + 1)
+                        .arg(tailSingle ? QStringLiteral(" [尾程]") : QString());
                 }
             } else {
                 w.slowStreak = 0;

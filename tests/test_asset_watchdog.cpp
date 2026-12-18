@@ -117,7 +117,10 @@ int main(int argc, char** argv)
     }
     fprintf(stderr, "[watchdog] result: done=%d ok=%d failed=%d fileOk=%d stallConnections=%d\n",
             done ? 1 : 0, ok ? 1 : 0, failed, fileOk ? 1 : 0, stall.connections);
-    if (!(done && ok && failed == 0 && fileOk && stall.connections >= 1)) fail++;
+    // 2026-12-18：单文件尾程不再等 30s 挂起阈值——4s 无首包即可中止换源，
+    // 实测约 5.3s 完成（含重连）。锁 <10s，防尾程阈值又退回到 16~30s。
+    if (!(done && ok && failed == 0 && fileOk && stall.connections >= 1
+          && timer.elapsed() < 10000)) fail++;
 
     QDir(QStringLiteral("t_watchdog")).removeRecursively();
     fprintf(stderr, "=== %s\n", fail ? "FAIL" : "PASS");

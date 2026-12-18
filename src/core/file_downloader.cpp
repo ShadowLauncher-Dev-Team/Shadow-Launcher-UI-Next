@@ -660,8 +660,37 @@ void FileDownloader::managerTick()
                         t->slowStreak++;
                         if (t->slowStreak >= kSlowStreakLimit) {
                             t->slowStreak = 0;
-                            // 现取 shared_ptr 按值传（append 后引用失效，原始指针 t 仍有效）
-                            if (trySplitSlowThread(f, f->threads[ti])) active++;
+                            // ── 2026-12-18：尾程（夸父活动线程已 ≤4）仍有分片
+                            // <128KB/s 时，瓶颈就是这条坏连接，而不是带宽竞争：
+                            // 优先把它的剩余范围对半切开（最多 8 片、每片≥512KB），
+                            // 不能切时换一条连接续传同一范围。
+                            // 现场1（client.jar 42.6MB）：一段落到约 100KB/s 慢连接，
+                            // 其余 3 段早已完成；threads.size()>=4 让切分全被拒，
+                            // 45s 墙钟又只抓均速 <12KB/s，整轮从 ~21s 拖到 74s。
+                            // 现场2（icu4j）：尾部有两条慢分片同时存在，“其它分片都结束”
+                            // 的判据永远不成立，所以只看全局活动线程数，不要求同文件只剩一条。
+                            const bool tailOnly = m_activeThreads.loadRelaxed() <= 4;
+                            if (tailOnly && t->watchdogAbortCount < kMaxWatchdogAborts
+                                && trySplitSlowThread(f, f->threads[ti], true)) {
+                                // 尾程慢分片优先对半切开（最多 8 片、每片≥512KB），
+                                // 让剩下的数 MB 走两条新连接，而不是一条连接慢慢磨。
+                                // 仍可切分时不要只重置连接：单连接 1MB/s 的 8MB 尾巴
+                                // 实测还要 7.8s（run3）。
+                                active++;
+                            } else if (tailOnly && t->watchdogAbortCount < kMaxWatchdogAborts) {
+                                // 已经切到上限/没有可切尾部：换一条连接续传同一范围。
+                                ++t->watchdogAbortCount;
+                                t->watchdogAbort.storeRelaxed(1);
+                                qCInfo(logDownload) << QStringLiteral("[夸父] 尾程慢分片换连接 文件=%1 段=[%2-%3] 均速=%4KB/s 剩余=%5KB 第%6次")
+                                    .arg(f->localName)
+                                    .arg(t->downloadStart).arg(t->downloadEnd)
+                                    .arg(bps / 1024)
+                                    .arg(t->downloadUndone() / 1024)
+                                    .arg(t->watchdogAbortCount);
+                            } else if (trySplitSlowThread(f, f->threads[ti])) {
+                                // 现取 shared_ptr 按值传（append 后引用失效，原始指针 t 仍有效）
+                                active++;
+                            }
                         }
                     } else {
                         t->slowStreak = 0;
@@ -840,7 +869,7 @@ std::shared_ptr<DownloadThread> FileDownloader::tryAddThread(
 // ═════════════════════════════════════════════════════════════════════════════
 
 std::shared_ptr<DownloadThread> FileDownloader::trySplitSlowThread(
-    std::shared_ptr<FileDownload> file, std::shared_ptr<DownloadThread> th)
+    std::shared_ptr<FileDownload> file, std::shared_ptr<DownloadThread> th, bool tailOnly)
 {
     if (file->fileSize <= 0 || file->isNoSplit || file->threads.isEmpty()) return nullptr;
     // ── 2026-11-20：慢速切分也必须守「每文件 4 条」上限 ──
@@ -848,7 +877,9 @@ std::shared_ptr<DownloadThread> FileDownloader::trySplitSlowThread(
     // 于是每秒切一次 → 文件被切成 7~8 段；每次切分都 abort 一条正在用的连接，
     // 最后合并出的 jar SHA1 不符 → 13/14 → 触发一整轮修复；对端也被突发的
     // 多条 Range 连接搞得直接 Connection closed。
-    if (file->threads.size() >= 4) return nullptr;
+    // 非尾程保持每文件 4 条上限；尾程（全局活动线程 ≤4，可能剩一两条慢分片）
+    // 单独放宽到最多 8 条，否则 8MB 的慢尾巴既不能切、只能单连接爬完。
+    if (file->threads.size() >= (tailOnly ? 8 : 4)) return nullptr;
     if (th->state != 2) return nullptr;
     const qint64 undone = th->downloadUndone();
     // 切分粒度：undone 不足两倍粒度就放弃，保证切出的两半都够大、不产生碎片。
@@ -872,16 +903,20 @@ std::shared_ptr<DownloadThread> FileDownloader::trySplitSlowThread(
     if (isMirrorUrl(file->orderedSources[sourceIdx]))
         return nullptr;
 
-    // 中点切分，但同样只能落在「已发出请求的终点之后」：
-    // 在途请求改不了，切到它前面就是白下再丢。
+    // 中点取「剩余未完成部分」的中点：tailOnly 时允许切在已请求窗口内部。
+    // 旧线程终点立刻缩到中点；worker 的看门狗分支先 readAll 保存已收前缀再
+    // 中止，随后从新终点续传，新线程只拉后半段 —— 两条新连接并行收尾。
     qint64 splitPoint = th->downloadEnd - undone / 2;
-    {
+    if (tailOnly) {
+        if (th->downloadEnd - splitPoint < 512 * 1024) return nullptr;
+        if (splitPoint <= th->downloadStart) return nullptr;
+    } else {
         const qint64 reqEnd = th->requestedEnd.loadRelaxed();
         if (reqEnd <= th->downloadStart) return nullptr;   // 首个请求还没登记
         if (splitPoint < reqEnd) splitPoint = reqEnd;
         // 2026-11-20：切出来的**后半段**也要够大（同样 512KB）。现场切出过 55,733
         // 字节的碎片（[8429568-8485301]），这种碎片没有下载价值，只会在合并时留下缺口。
-    if (th->downloadEnd - splitPoint < 512 * 1024) return nullptr;
+        if (th->downloadEnd - splitPoint < 512 * 1024) return nullptr;
     }
     if (splitPoint <= th->downloadStart) return nullptr;
 
@@ -1258,6 +1293,11 @@ void FileDownloader::runWorker(std::shared_ptr<DownloadThread> th,
             connect(&watchdogPoll, &QTimer::timeout, [&]() {
                 if (th->watchdogAbort.fetchAndStoreRelaxed(0)) {
                     watchdogAbortedThisAttempt = true;
+                    // 2026-12-18：中止前先保存未读缓冲区，按「范围已收」走正常写盘/续传。
+                    // 旧实现直接 abort：downloadProgress 已把缓冲里的字节计入 downloadDone，
+                    // 数据却没写进临时文件；尾程慢分片换连接/切分时就会留下看不见的洞。
+                    rangeData = reply->readAll();
+                    rangeFilled = true;
                     reply->abort();
                     loop.quit();
                     return;
