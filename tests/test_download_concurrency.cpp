@@ -3,9 +3,14 @@
 // 回归：MC 本体下载并发不能再被硬夹回 24。
 // v2.0.1 曾把设置、引擎、滑块统一夹到 24，冷装 5464 个资源文件从 ~18s 退化到 ~77s。
 #include <QCoreApplication>
+#include <QFile>
+#include <QFileInfo>
+#include <QTemporaryDir>
 #include <cstdio>
 
 #include "core/version_downloader.h"
+#include "utils/content_cache.h"
+#include "utils/hash_utils.h"
 
 using namespace ShadowLauncher;
 
@@ -39,6 +44,26 @@ int main(int argc, char** argv)
     cfg.maxWorkers = 0;
     dl.setDownloadConfig(cfg);
     check(dl.maxWorkers() == 1, "non-positive value clamps to 1");
+
+    // 共享内容缓存：写入后能在另一个目录还原同一份内容
+    QTemporaryDir td;
+    check(td.isValid(), "temp dir for content-cache test");
+    if (td.isValid()) {
+        const QByteArray payload = QByteArrayLiteral("shadow content cache payload 0123456789");
+        const QString src = td.path() + QStringLiteral("/src.bin");
+        const QString dst = td.path() + QStringLiteral("/restored/out.bin");
+        QFile sf(src);
+        if (sf.open(QIODevice::WriteOnly)) { sf.write(payload); sf.close(); }
+        const QString sha1 = sha1Hex(payload);
+        const QString root = td.path() + QStringLiteral("/cache/SHA-1");
+        ContentCache::store(root, sha1, src);
+        check(QFileInfo::exists(ContentCache::filePath(root, sha1)), "content cache stores by SHA-1");
+        check(ContentCache::restoreTo(root, sha1, payload.size(), dst), "content cache restores to another dir");
+        QFile df(dst);
+        QByteArray got;
+        if (df.open(QIODevice::ReadOnly)) { got = df.readAll(); df.close(); }
+        check(got == payload, "restored content matches original");
+    }
 
     std::printf("\n%s (%d FAIL)\n", fail == 0 ? "PASS" : "FAIL", fail);
     return fail == 0 ? 0 : 1;

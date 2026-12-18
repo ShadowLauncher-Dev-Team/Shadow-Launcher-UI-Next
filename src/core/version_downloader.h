@@ -72,6 +72,8 @@ public:
     void setMirror(const MirrorSource& mirror);
     void setMinecraftDir(const QString& dir);
     void setCacheFallbackDir(const QString& dir);
+    /// 跨版本/跨游戏目录共享的 SHA-1 内容缓存根目录（见 utils/content_cache.h）
+    void setContentCacheDir(const QString& dir);
     void setDownloadConfig(const DownloadConfig& config);
     /// 生效的并发上限（回归测试用：防止设置/引擎再次被悄悄夹回 24）。
     int maxWorkers() const { return m_maxWorkers; }
@@ -173,6 +175,7 @@ private:
     MirrorSource m_mirror;
     QString m_minecraftDir;
     QString m_cacheFallbackDir;  // real gameDir for cache lookups (used when m_minecraftDir is a tempDir)
+    QString m_contentCacheDir;   // shared SHA-1 cache root (app data dir), survives game-dir switches
     DownloadConfig m_downloadCfg;
     int m_maxWorkers = defaultDownloadConcurrency();  // 实际值由 setDownloadConfig 传入并夹到 1..kMaxDownloadConcurrency
 

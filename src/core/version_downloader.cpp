@@ -8,6 +8,7 @@
 #include "version_downloader.h"
 #include "source_policy.h"
 #include "cleanup_guard.h"
+#include "../utils/content_cache.h"
 #include "engine_identity.h"
 #include "file_downloader.h"
 #include "asset_downloader.h"
@@ -183,6 +184,13 @@ void VersionDownloader::setCacheFallbackDir(const QString& dir)
     if (m_assetDownloader) m_assetDownloader->setFallbackCacheDir(dir);
 }
 
+void VersionDownloader::setContentCacheDir(const QString& dir)
+{
+    m_contentCacheDir = dir;
+    if (m_downloader) m_downloader->setContentCacheDir(dir);
+    if (m_assetDownloader) m_assetDownloader->setContentCacheDir(dir);
+}
+
 void VersionDownloader::setDownloadConfig(const DownloadConfig& config)
 {
     m_downloadCfg = config;
@@ -355,8 +363,9 @@ void VersionDownloader::downloadVersion(const QJsonObject& versionJson,
             prechecks.append(p);
         }
         const bool hasLibTasks = !prechecks.isEmpty();
+        const QString contentCacheDir = m_contentCacheDir;
 
-        QtConcurrent::run([this, prechecks, hasLibTasks, gen]() {
+        QtConcurrent::run([this, prechecks, hasLibTasks, gen, contentCacheDir]() {
             // worker 线程：逐个读盘 SHA1 判定缓存命中（不碰任何 QObject 成员）
             QVector<LibPrecheck> toDownload;
             QVector<QPair<QString, qint64>> cacheHits;   // (path, size)
@@ -381,6 +390,10 @@ void VersionDownloader::downloadVersion(const QJsonObject& versionJson,
                             if (hash.result() == p.sha1) {
                                 hit = true;
                                 cacheHits.append({p.savePath, fi.size()});
+                                // 已有本地文件也回填共享缓存（首次升级/已有库存复用）
+                                if (!contentCacheDir.isEmpty())
+                                    ShadowLauncher::ContentCache::store(
+                                        contentCacheDir, QString::fromUtf8(p.sha1), p.savePath);
                             }
                         }
                     }
@@ -404,9 +417,22 @@ void VersionDownloader::downloadVersion(const QJsonObject& versionJson,
                                     if (QFile::copy(fbPath, p.savePath)) {
                                         hit = true;
                                         cacheHits.append({p.savePath, ffi.size()});
+                                        if (!contentCacheDir.isEmpty())
+                                            ShadowLauncher::ContentCache::store(
+                                                contentCacheDir, QString::fromUtf8(p.sha1), fbPath);
                                     }
                                 }
                             }
+                        }
+                    }
+                    // ── 跨版本/跨游戏目录的全局 SHA-1 缓存（2026-12-18）──
+                    // 参考 HMCL Common Cache：下载校验通过的文件另存一份到应用数据目录。
+                    // 清空/更换游戏目录不影响缓存；同哈希对象直接复制回来，零网络。
+                    if (!hit && !contentCacheDir.isEmpty() && !p.sha1.isEmpty()) {
+                        if (ShadowLauncher::ContentCache::restoreTo(
+                                contentCacheDir, QString::fromUtf8(p.sha1), p.totalBytes, p.savePath)) {
+                            hit = true;
+                            cacheHits.append({p.savePath, QFileInfo(p.savePath).size()});
                         }
                     }
                 }
@@ -1228,6 +1254,7 @@ void VersionDownloader::retryWithNextMirror(const QStringList& badPaths)
     m_downloader->setSpeedLimitMB(m_downloadCfg.speedLimitMB);
     m_downloader->setMinecraftDir(m_minecraftDir);
     m_downloader->setCacheFallbackDir(m_cacheFallbackDir);
+    m_downloader->setContentCacheDir(m_contentCacheDir);
     connect(m_downloader, &ShadowDownloader::FileDownloader::progressChanged,
             this, [this](int completed, int total, qint64 rx, qint64 totalBytes) {
         int assetCompleted = m_assetDownloader ? m_assetDownloader->completedFiles() : 0;

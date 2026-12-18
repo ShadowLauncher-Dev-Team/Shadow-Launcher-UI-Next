@@ -73,6 +73,8 @@ public:
     /// If a file is not found in the working dir (tempDir), check this fallback
     /// dir (gameDir) for a matching SHA1 and copy it locally instead of re-downloading.
     void setFallbackCacheDir(const QString& dir) { m_fallbackCacheDir = dir; }
+    /// 跨版本/跨游戏目录共享的 SHA-1 内容缓存根目录（见 utils/content_cache.h）
+    void setContentCacheDir(const QString& dir) { m_contentCacheDir = dir; }
 
     void startDownload(const QVector<AssetTask>& tasks, int maxConcurrent = 16);
     /// 运行中追加任务（m_pendingQueue 追加，dispatch 循环会消费）。
@@ -429,6 +431,7 @@ private:
     QAtomicInteger<qint64> m_lastSampleBytes{0};
     QAtomicInteger<qint64> m_cacheBytes{0};  // bytes from cache hits (excluded from speed calc)
     QString m_fallbackCacheDir;            // gameDir to check for existing files before downloading
+    QString m_contentCacheDir;             // 应用数据目录下的共享 SHA-1 缓存根
     QElapsedTimer m_speedTimer;
 
     // ── Speed floor (adaptive, 85 % of weighted peak) ──

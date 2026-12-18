@@ -146,6 +146,8 @@ public:
     /// If a file is not found in the working dir, check this fallback dir for
     /// a matching SHA1 and copy locally instead of re-downloading.
     void setCacheFallbackDir(const QString& dir) { m_cacheFallbackDir = dir; }
+    /// 跨版本/跨游戏目录共享的 SHA-1 内容缓存根目录（见 utils/content_cache.h）
+    void setContentCacheDir(const QString& dir) { m_contentCacheDir = dir; }
 
     int completedFiles() const { return m_completedFiles.loadRelaxed(); }
     int totalFiles() const { return m_totalFiles.loadRelaxed(); }
@@ -192,6 +194,7 @@ private:
     // ── Cache fallback (gameDir cache for tempDir downloads) ──
     QString m_minecraftDir;       // working dir where files are downloaded to (tempDir for merged)
     QString m_cacheFallbackDir;   // real gameDir cache to check before downloading
+    QString m_contentCacheDir;    // shared SHA-1 cache root (app data dir)
 
     // ── Thread pool (replaces QThread::create) ──
     QThreadPool m_threadPool;

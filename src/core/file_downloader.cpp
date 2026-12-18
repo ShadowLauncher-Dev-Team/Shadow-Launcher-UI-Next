@@ -16,6 +16,7 @@
 #include "core/file_downloader.h"
 #include "download_accept.h"
 #include "../utils/hash_utils.h"
+#include "../utils/content_cache.h"
 #include "core/engine_identity.h"
 #include "utils/logger.h"
 #include <QNetworkAccessManager>
@@ -139,6 +140,20 @@ void FileDownloader::addFile(const QString& localPath, const QString& localName,
                     }
                 }
             }
+        }
+    }
+    // 跨版本/跨游戏目录共享的 SHA-1 缓存（HMCL Common Cache 语义）：
+    // 游戏目录被清空/切换后，校验过的同哈希文件从应用数据目录复用，零网络。
+    if (!sha1.isEmpty() && !m_contentCacheDir.isEmpty()) {
+        if (ShadowLauncher::ContentCache::restoreTo(
+                m_contentCacheDir, QString::fromLatin1(sha1), expectedSize, localPath)) {
+            const qint64 sz = QFileInfo(localPath).size();
+            m_cacheHits.fetchAndAddRelaxed(1);
+            m_cacheBytes.fetchAndAddRelaxed(sz);
+            qCInfo(logDownload) << QStringLiteral("[夸父] 全局缓存命中｜文件名:%1，直接复用，跳过网络请求")
+                .arg(localName);
+            emit fileFinished(localPath, true);
+            return;
         }
     }
 
@@ -2128,6 +2143,10 @@ cleanup:
             file->state = 3;
             ok = mergeFile(file);
             file->state = ok ? 4 : 5;
+            if (ok && !m_contentCacheDir.isEmpty() && file->expectedSha1.size() == 40) {
+                ShadowLauncher::ContentCache::store(
+                    m_contentCacheDir, QString::fromLatin1(file->expectedSha1), file->localPath);
+            }
         } else {
             file->state = 5;
         }

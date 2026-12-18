@@ -953,6 +953,11 @@ void VersionBackend::installVersion(const QString& versionId)
             // For merged installs (mcDir is a tempDir), set the real gameDir
             // as cache fallback so already-downloaded files are reused.
             downloader->setCacheFallbackDir(m_versionMgr->gameDir());
+            // 跨版本/跨游戏目录的共享 SHA-1 内容缓存（应用数据目录，与游戏目录解耦）。
+            // 参考 HMCL Common Cache：清空/切换游戏文件夹后，同哈希资源仍可直接复用。
+            downloader->setContentCacheDir(
+                QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                + QStringLiteral("/shadow/cache/mc/SHA-1"));
 
 
             // Sync download settings from parent ShadowBackend

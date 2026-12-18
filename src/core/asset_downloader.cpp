@@ -20,6 +20,7 @@
 
 #include "asset_downloader.h"
 #include "../utils/hash_utils.h"
+#include "../utils/content_cache.h"
 #include "engine_identity.h"
 
 #include <QDir>
@@ -399,6 +400,17 @@ bool AssetDownloader::enqueueCachePreCheck(const AssetTask& task)
                 enqueuePreCheck(task, fallbackPath);
                 return true;
             }
+        }
+    }
+    // ── 跨版本/跨游戏目录的全局 SHA-1 缓存（2026-12-18）──
+    // 游戏目录清空或切换后，已下载过的对象仍在应用数据目录；同哈希直接复制。
+    if (!m_contentCacheDir.isEmpty() && !task.sha1.isEmpty()) {
+        const QString cached = ShadowLauncher::ContentCache::filePath(m_contentCacheDir, task.sha1);
+        const QFileInfo cf(cached);
+        if (!cached.isEmpty() && cf.exists() && cf.isFile() && cf.size() > 0
+            && (task.size <= 0 || cf.size() == task.size)) {
+            enqueuePreCheck(task, cached);
+            return true;
         }
     }
     return false;
@@ -2055,6 +2067,7 @@ public:
     AssetDownloader::AssetTask task;
     QByteArray data;
     AssetDownloader* owner = nullptr;          // 用来调 ensureDir（IO 池线程上建目录）
+    QString contentCacheDir;                   // 共享 SHA-1 缓存根（下载校验通过后落缓存）
     std::function<void(const AssetDownloader::AssetTask&, bool)> callback;
 
     void run() override {
@@ -2079,6 +2092,9 @@ public:
                 qCWarning(logAsset) << QStringLiteral("  [山海经] 写入失败 %1: %2").arg(task.sha1, f.errorString());
             }
         }
+        if (writeOk && !contentCacheDir.isEmpty() && !task.sha1.isEmpty()) {
+            ShadowLauncher::ContentCache::store(contentCacheDir, task.sha1, task.savePath);
+        }
 
         if (callback)
             callback(task, writeOk);
@@ -2091,6 +2107,7 @@ void AssetDownloader::enqueueIO(const AssetTask& task, const QByteArray& data)
     worker->task = task;
     worker->data = data;
     worker->owner = this;
+    worker->contentCacheDir = m_contentCacheDir;
 
     QPointer<AssetDownloader> self(this);
     const quint64 runId = m_runId;
@@ -2119,6 +2136,7 @@ public:
     AssetDownloader::AssetTask task;
     QString checkPath;              // path to check SHA1 at; empty = use task.savePath
     bool copyOnHit = false;         // if SHA1 matches and copyOnHit, copy checkPath → task.savePath
+    QString contentCacheDir;        // 已有本地文件校验通过后回填共享缓存（升级时建库）
     std::function<void(const AssetDownloader::AssetTask&, bool)> callback;
 
     void run() override {
@@ -2179,6 +2197,8 @@ public:
                 }
             }
         }
+        if (sha1Match && !contentCacheDir.isEmpty() && !task.sha1.isEmpty())
+            ShadowLauncher::ContentCache::store(contentCacheDir, task.sha1, targetPath);
         qint64 elapsed = QDateTime::currentMSecsSinceEpoch() - t0;
         // Per-file pre-check result: debug-only (too verbose at info level when 5000+ files)
         if (elapsed > 50) {
@@ -2220,6 +2240,7 @@ void AssetDownloader::enqueuePreCheck(const AssetTask& task, const QString& chec
     worker->task = task;
     worker->checkPath = checkPath.isEmpty() ? task.savePath : checkPath;
     worker->copyOnHit = !checkPath.isEmpty() && checkPath != task.savePath;
+    worker->contentCacheDir = m_contentCacheDir;
 
     QPointer<AssetDownloader> self(this);
     const quint64 preRunId = m_runId;
