@@ -2654,8 +2654,8 @@
     </message>
     <message>
         <location filename="../ui/pages/SetDownloadPane.qml" line="77"/>
-        <source>上限 24（下载引擎的硬上限）；第三方镜像并发过高会被限流</source>
-        <translation>上限 24（下載引擎的硬上限）；第三方鏡像併發過高會被限流</translation>
+        <source>默认按 CPU 核数自动选择（64–192）；调低可限制同时连接数</source>
+        <translation>預設依 CPU 核心數自動選擇（64–192）；調低可限制同時連線數</translation>
     </message>
     <message>
         <location filename="../ui/pages/SetDownloadPane.qml" line="101"/>

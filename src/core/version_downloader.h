@@ -73,6 +73,8 @@ public:
     void setMinecraftDir(const QString& dir);
     void setCacheFallbackDir(const QString& dir);
     void setDownloadConfig(const DownloadConfig& config);
+    /// 生效的并发上限（回归测试用：防止设置/引擎再次被悄悄夹回 24）。
+    int maxWorkers() const { return m_maxWorkers; }
 
     // Main entry: download a Minecraft version
     void downloadVersion(const QJsonObject& versionJson, const QString& versionId);
@@ -172,7 +174,7 @@ private:
     QString m_minecraftDir;
     QString m_cacheFallbackDir;  // real gameDir for cache lookups (used when m_minecraftDir is a tempDir)
     DownloadConfig m_downloadCfg;
-    int m_maxWorkers = 16;  // 初值；实际值由 setDownloadConfig 从设置传入并夹到 1..512
+    int m_maxWorkers = defaultDownloadConcurrency();  // 实际值由 setDownloadConfig 传入并夹到 1..kMaxDownloadConcurrency
 
     // Mirror fallback: tracks current position in fallback chain
     QVector<MirrorSource> m_fallbackChain;

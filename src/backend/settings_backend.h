@@ -12,6 +12,8 @@
 #include <QTimer>
 #include <QMutex>
 
+#include "../utils/types.h"
+
 namespace ShadowLauncher {
 
 class VersionIsolation;
@@ -43,6 +45,8 @@ class SettingsBackend : public QObject {
     Q_PROPERTY(int fileDownloadSource READ fileDownloadSource WRITE setFileDownloadSource NOTIFY downloadSettingsChanged)
     Q_PROPERTY(int listDownloadSource READ listDownloadSource WRITE setListDownloadSource NOTIFY downloadSettingsChanged)
     Q_PROPERTY(int maxDownloadThreads READ maxDownloadThreads WRITE setMaxDownloadThreads NOTIFY downloadSettingsChanged)
+    /// 并发滑块上界（与引擎同一个常量，避免界面/设置/引擎三处分叉）。
+    Q_PROPERTY(int maxDownloadConcurrencyLimit READ maxDownloadConcurrencyLimit CONSTANT)
     Q_PROPERTY(double downloadSpeedLimitMB READ downloadSpeedLimitMB WRITE setDownloadSpeedLimitMB NOTIFY downloadSettingsChanged)
     // 下载完一个资源后是否自动切到「下载进度」页。默认开（= 启动器一直以来的行为）；
     // 关掉后停在当前页，进度照样在跑，用户自己从侧栏进进度页看。
@@ -284,11 +288,10 @@ public:
     int listDownloadSource() const { return m_listDownloadSource; }
     void setListDownloadSource(int v) { m_listDownloadSource = qBound(0, v, 2); saveSettings(); emit downloadSettingsChanged(); }
     int maxDownloadThreads() const { return m_maxDownloadThreads; }
-    /// 下载并发硬上限（单一来源）。引擎侧同样夹到 24：VersionDownloader::setDownloadConfig
-    /// （version_downloader.cpp:192，契约 DOWNLOAD_CONTRACT §7「默认 16，上限 24」）。
-    /// 三处必须都用它，否则「界面显示的数字」与「引擎真正用的数字」会再次分叉：
-    /// 读注册表（loadSettings）、一次性迁移的默认值、QML 滑块上界。
-    static constexpr int kMaxDownloadConcurrency = 24;
+    /// 下载并发上界由 utils/types.h 的 kMaxDownloadConcurrency 统一给出。
+    int maxDownloadConcurrencyLimit() const { return kMaxDownloadConcurrency; }
+    /// 读注册表、迁移默认值、QML 滑块上界、VersionDownloader 引擎全部用同一个常量，
+    /// 避免再出现「界面显示 192/256、引擎实际 24」的分叉。
     void setMaxDownloadThreads(int v) { m_maxDownloadThreads = qBound(1, v, kMaxDownloadConcurrency); saveSettings(); emit downloadSettingsChanged(); }
     double downloadSpeedLimitMB() const { return m_downloadSpeedLimitMB; }
     // 限速：<=0 一律表示不限速（-1）。
@@ -421,7 +424,7 @@ private:
     // 于 version_backend / mod_loader_installer（默认镜像优先，2026-08-15）
     int m_fileDownloadSource = 1;      // 0=PreferMirror, 1=PreferOfficial, 2=AutoSwitch
     int m_listDownloadSource = 1;
-    int m_maxDownloadThreads = 16;
+    int m_maxDownloadThreads = defaultDownloadConcurrency();
     double m_downloadSpeedLimitMB = -1; // -1 = unlimited
     // 下载资源后自动切到进度页（默认开 = 既有行为）
     bool m_autoSwitchToProgress = true;

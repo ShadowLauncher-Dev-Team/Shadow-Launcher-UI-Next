@@ -70,17 +70,16 @@ Item {
                 SetRow {
                     width: parent.width
                     label: qsTr("最大并发连接")
-                    // 上界 = 引擎契约上限 24（version_downloader.cpp:192，DOWNLOAD_CONTRACT §7）。
-                    // 原先滑块画到 256、desc 写「192 最快」，而后端读注册表夹到 512、引擎又夹到 24，
-                    // 于是「滑到最大」「显示 512」和「实际 24」三个数字互不相同（审计 SET-01）。
-                    // 现在三处同一个常量：SettingsBackend::kMaxDownloadConcurrency。
-                    desc: qsTr("上限 24（下载引擎的硬上限）；第三方镜像并发过高会被限流")
+                    // 上界直接读 SettingsBackend::maxDownloadConcurrencyLimit（= types.h
+                    // 的 kMaxDownloadConcurrency），不再在 QML 里写死。MC 本体是几千个
+                    // 小文件的延迟主导负载：上限 24 会把冷装卡成 58~77 秒，放宽后实测明显加快。
+                    desc: qsTr("默认按 CPU 核数自动选择（64–192）；调低可限制同时连接数")
                     SSlider {
                         width: 260
                         from: 1
-                        to: 24
+                        to: pane.s ? pane.s.maxDownloadConcurrencyLimit : 256
                         step: 1
-                        value: pane.s ? pane.s.maxDownloadThreads : 24
+                        value: pane.s ? pane.s.maxDownloadThreads : 192
                         // maxDownloadThreads 是 Q_PROPERTY 的 WRITE 访问器，只能赋值；
                     // 当方法调用会抛 TypeError，滑块动了但右侧数字不变。
                     onMoved: (v) => { if (pane.s) pane.s.maxDownloadThreads = v }
@@ -89,7 +88,7 @@ Item {
                         anchors.verticalCenter: parent.verticalCenter
                         width: 46
                         horizontalAlignment: Text.AlignRight
-                        text: (pane.s ? pane.s.maxDownloadThreads : 24)
+                        text: (pane.s ? pane.s.maxDownloadThreads : 192)
                         color: Theme.fg
                         font.family: Theme.fontFamily
                         font.pixelSize: 12

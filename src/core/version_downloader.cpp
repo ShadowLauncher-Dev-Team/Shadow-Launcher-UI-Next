@@ -186,11 +186,11 @@ void VersionDownloader::setCacheFallbackDir(const QString& dir)
 void VersionDownloader::setDownloadConfig(const DownloadConfig& config)
 {
     m_downloadCfg = config;
-    // 2026-11-25（审计 DL-CORE-03）：引擎侧必须自己夹取，不能只靠设置层。
-    // 契约 §7 定的是「默认 16，上限 24」；旧实现夹到 512，于是历史配置里的 192
-    // 一路穿过 SettingsBackend(qBound ..,512) → 本处(512) → 夸父 setMaxThreads(256)
-    // 原样生效（实测 FDTest 日志「最大线程=64」、backend.maxDownloadThreads=192）。
-    m_maxWorkers = qBound(1, config.maxWorkers, 24);
+    // 2026-12-18：上限从 24 恢复到 256。MC 本体是「几千个小文件、延迟主导」的负载：
+    // 24 路在途时实测 5464 个资源文件跑了 57.7 秒（24 / 单请求 267ms ≈ 90 文件/秒），
+    // 主线程占比 <5%、零失败、请求均 0.25~0.6 秒 —— 瓶颈是人为的 24 槽上限，不是带宽或源。
+    // 与 utils/types.h 的 kMaxDownloadConcurrency 保持一致（单一上限 256）。
+    m_maxWorkers = qBound(1, config.maxWorkers, kMaxDownloadConcurrency);
     if (m_downloader) {
         m_downloader->setMaxThreads(m_maxWorkers);
         m_downloader->setSpeedLimitMB(config.speedLimitMB);

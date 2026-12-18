@@ -2654,8 +2654,8 @@
     </message>
     <message>
         <location filename="../ui/pages/SetDownloadPane.qml" line="77"/>
-        <source>上限 24（下载引擎的硬上限）；第三方镜像并发过高会被限流</source>
-        <translation>Cap 24 (hard limit of the download engine); third-party mirrors throttle high concurrency.</translation>
+        <source>默认按 CPU 核数自动选择（64–192）；调低可限制同时连接数</source>
+        <translation>Auto-selects 64–192 based on CPU cores; lower it to limit simultaneous connections.</translation>
     </message>
     <message>
         <location filename="../ui/pages/SetDownloadPane.qml" line="101"/>

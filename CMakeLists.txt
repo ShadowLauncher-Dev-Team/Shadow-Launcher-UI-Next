@@ -786,6 +786,18 @@ if(SHADOW_BUILD_MODPACK_SELFTEST)
     target_include_directories(DLCoreEngineTest PRIVATE src)
     target_link_libraries(DLCoreEngineTest PRIVATE Qt6::Core Qt6::Network Qt6::Concurrent)
 
+    # 回归：MC 下载并发不得再被悄悄夹回 24（设置/滑块/引擎同一个上界）
+    add_executable(DownloadConcurrencyTest
+        tests/test_download_concurrency.cpp
+        src/core/version_downloader.cpp
+        src/core/asset_downloader.cpp
+        src/core/file_downloader.cpp
+        src/core/http_client.cpp
+        src/utils/logger.cpp
+    )
+    target_include_directories(DownloadConcurrencyTest PRIVATE src)
+    target_link_libraries(DownloadConcurrencyTest PRIVATE Qt6::Core Qt6::Network Qt6::Concurrent)
+
     # 端口探测口径单测（2026-11-26 审计 E4）
     #   addPortForward 绑 0.0.0.0，探测必须同口径，否则通配被占时误判"可用"
     # 用法：PortProbeTest.exe   退出码 0=PASS 1=FAIL 2=SKIP

@@ -123,8 +123,8 @@ void AssetDownloader::setupNam()
         m_nam[i] = new QNetworkAccessManager(this);
     }
 
-    qCInfo(logAsset) << QStringLiteral("[山海经] %1× QNAM 就绪（单主机真实并发 ≈ %2）")
-        .arg(kNamCount).arg(kNamCount * 6);
+    qCInfo(logAsset) << QStringLiteral("[山海经] %1× QNAM 就绪（HTTP/1.1，逐请求连接上限 255）")
+        .arg(kNamCount);
 }
 
 // ═════════════════════════════════════════════════════════════════════════════
