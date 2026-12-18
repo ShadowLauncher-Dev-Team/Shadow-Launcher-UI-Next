@@ -44,8 +44,8 @@ bool unifiedMcDownloaderEnabled()
         const QByteArray v = qgetenv("SHADOW_MC_UNIFIED_DOWNLOADER").trimmed().toLower();
         if (v == "1" || v == "true" || v == "on") return true;
         if (v == "0" || v == "false" || v == "off" || v == "legacy") return false;
-        // 阶段 3 切换为默认；在此之前用环境变量显式启用新引擎做真机验证。
-        return false;
+        // 阶段 3：统一单 GET 引擎默认启用；SHADOW_MC_UNIFIED_DOWNLOADER=0/legacy 可回退旧引擎。
+        return true;
     }();
     return enabled;
 }
@@ -372,6 +372,7 @@ void VersionDownloader::downloadVersion(const QJsonObject& versionJson,
         startUnifiedDownload(versionJson, versionId);
         return;
     }
+    emit logMessage(QStringLiteral("[盘古] 文件传输引擎=旧双引擎（夸父/山海经；SHADOW_MC_UNIFIED_DOWNLOADER=0 回退）"));
 
     // --- Step 2-4: assets index 双源竞速（与版本 JSON 同款）---
     // 并行化：libs/jar 不依赖 index → 阶段 A 立即启动夸父；
@@ -721,6 +722,7 @@ void VersionDownloader::startUnifiedDownload(const QJsonObject& versionJson,
                                               const QString& versionId)
 {
     if (!m_singleDownloader) return;
+    emit logMessage(QStringLiteral("[盘古] 文件传输引擎=统一单 GET（SingleGet）"));
     m_singleDownloader->setMinecraftDir(m_minecraftDir);
     m_singleDownloader->setFallbackCacheDir(m_cacheFallbackDir);
     m_singleDownloader->setContentCacheDir(m_contentCacheDir);

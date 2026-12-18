@@ -437,6 +437,15 @@ bool SingleGetDownloader::startAttempt(const std::shared_ptr<Item>& item)
     f->wallMs = static_cast<int>(wallLimitMs(item->task.size));
     if (!item->task.sha1.isEmpty())
         f->hash = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha1);
+    if (!item->resumeData.isEmpty() && item->task.size > item->resumeData.size()) {
+        f->data = std::move(item->resumeData);
+        item->resumeData.clear();
+        f->received = f->data.size();
+        f->resuming = true;
+        if (f->hash) f->hash->addData(f->data);
+    } else if (!item->resumeData.isEmpty()) {
+        item->resumeData.clear();
+    }
 
     QNetworkRequest req{QUrl(url)};
     req.setRawHeader("User-Agent", "ShadowLauncher/1.0");
@@ -451,6 +460,11 @@ bool SingleGetDownloader::startAttempt(const std::shared_ptr<Item>& item)
         req.setTransferTimeout(0);
     } else {
         req.setTransferTimeout(m_requestTimeoutMs);
+    }
+    if (f->resuming) {
+        req.setRawHeader("Range", "bytes=" + QByteArray::number(f->received) + "-");
+        qCInfo(logSingleGet) << "resume" << item->task.name << "from" << f->received
+                             << "/" << item->task.size << "src=" << item->mirrorIndex;
     }
 
     const int namIdx = m_namRoundRobin;
@@ -477,6 +491,21 @@ void SingleGetDownloader::onReadyRead(QNetworkReply* reply)
 void SingleGetDownloader::processChunk(Flight* f, const QByteArray& chunk)
 {
     if (!f || chunk.isEmpty()) return;
+    if (f->resuming) {
+        // 首包确认服务器是否接受 Range：206 保留前缀续写；200 表示忽略 Range，丢弃旧前缀重算。
+        const int status = f->reply ? f->reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() : 0;
+        if (status == 200) {
+            qCInfo(logSingleGet) << "range ignored, restart from zero" << f->item->task.name;
+            if (f->item->countedBytes > 0) {
+                m_downloadedBytes -= f->item->countedBytes;
+                f->item->countedBytes = 0;
+            }
+            f->data.clear();
+            f->received = 0;
+            if (f->hash) f->hash = std::make_unique<QCryptographicHash>(QCryptographicHash::Sha1);
+        }
+        f->resuming = false;
+    }
     // 主线程只收包 + 增量 SHA-1；写盘/原子提交交给 IO 池，避免 5480 次文件写/改名
     // 阻塞 QNAM 事件循环（实测在主线程写使统一引擎冷装从 ~20s 退化到 ~32s）。
     f->data.append(chunk);
@@ -571,7 +600,9 @@ void SingleGetDownloader::onFinished(QNetworkReply* reply)
             const int ra = retryAfterMs(reply);
             if (ra > 0) delay = ra;
         }
-        retryOrFail(f, why, nextCandidate, delay);
+        const bool keepPartial = f->received > 0 && f->item->task.size > f->received
+            && (status == 200 || status == 206);
+        retryOrFail(f, why, nextCandidate, delay, keepPartial);
         return;
     }
 
@@ -606,8 +637,17 @@ void SingleGetDownloader::completeSuccess(Flight* f)
     const qint64 received = f->received;
     const QByteArray expectedSha1 = item->task.sha1;
 
+    const int httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const qint64 contentLen = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
-    if (contentLen > 0 && received != contentLen) {
+    if (httpStatus == 206) {
+        // Range 续传：206 的 Content-Length 只是剩余段；总长看 Content-Range 的 /total。
+        const QString cr = QString::fromLatin1(reply->rawHeader("Content-Range")).trimmed();
+        const qint64 total = cr.section('/', 1, 1).trimmed().toLongLong();
+        if (total > 0 && received != total) {
+            retryOrFail(f, QStringLiteral("续传总长度不符 %1/%2").arg(received).arg(total), false, kRetryBackoffMs);
+            return;
+        }
+    } else if (contentLen > 0 && received != contentLen) {
         retryOrFail(f, QStringLiteral("响应长度不符 %1/%2").arg(received).arg(contentLen), false, kRetryBackoffMs);
         return;
     }
@@ -696,15 +736,22 @@ void SingleGetDownloader::onWriteFinished(const std::shared_ptr<Item>& item, boo
     checkAllFinished();
 }
 
-void SingleGetDownloader::retryOrFail(Flight* f, const QString& why, bool nextCandidate, int delayMs)
+void SingleGetDownloader::retryOrFail(Flight* f, const QString& why, bool nextCandidate, int delayMs,
+                                       bool keepPartial)
 {
     if (!f) return;
     auto item = f->item;
     const int srcIndex = item->mirrorIndex;
     const int attempt = item->attempt;
-    if (item->countedBytes > 0) {
-        m_downloadedBytes -= item->countedBytes;
-        item->countedBytes = 0;
+    if (keepPartial && f->received > 0 && f->received < item->task.size && !f->data.isEmpty()) {
+        // 保留已收前缀与进度计数；下一条连接用 Range: bytes=N- 续传（不重复下载、不归零进度）。
+        item->resumeData = std::move(f->data);
+    } else {
+        if (item->countedBytes > 0) {
+            m_downloadedBytes -= item->countedBytes;
+            item->countedBytes = 0;
+        }
+        item->resumeData.clear();
     }
     releaseFlight(f, true);
 
@@ -736,6 +783,7 @@ void SingleGetDownloader::finishItemFailed(const std::shared_ptr<Item>& item, co
         m_downloadedBytes -= item->countedBytes;
         item->countedBytes = 0;
     }
+    item->resumeData.clear();
     item->finished = true;
     m_failedFiles++;
     m_failedFilesList.append(item->task.sha1.isEmpty() ? item->task.savePath

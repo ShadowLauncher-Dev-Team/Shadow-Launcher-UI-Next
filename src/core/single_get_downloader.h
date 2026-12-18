@@ -89,6 +89,7 @@ private:
         int mirrorIndex = 0;
         int attempt = 0;
         qint64 countedBytes = 0;   // bytes currently included in m_downloadedBytes for this item
+        QByteArray resumeData;     // 已收前缀：断连续传（Range: bytes=N-）用，不重复下已收字节
         bool cacheChecked = false;
         bool finished = false;
     };
@@ -103,6 +104,7 @@ private:
         qint64 attemptStartMs = 0;
         int wallMs = 20000;
         bool finishPending = false;
+        bool resuming = false;     // 本次请求带 Range；首包确认服务器 206 后清标志
         bool abortByWatchdog = false;
         bool ioFailed = false;
         bool throttleWaiting = false;
@@ -122,7 +124,8 @@ private:
     void completeSuccess(Flight* f);
     void onWriteFinished(const std::shared_ptr<Item>& item, bool ok, const QString& url,
                          quint64 runId);
-    void retryOrFail(Flight* f, const QString& why, bool nextCandidate, int delayMs);
+    void retryOrFail(Flight* f, const QString& why, bool nextCandidate, int delayMs,
+                     bool keepPartial = false);
     void finishItemFailed(const std::shared_ptr<Item>& item, const QString& why);
     void scheduleRetry(const std::shared_ptr<Item>& item, int delayMs);
     void checkAllFinished();
