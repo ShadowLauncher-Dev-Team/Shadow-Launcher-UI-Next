@@ -10646,4 +10646,37 @@ and any loader version of the same name goes with it. This cannot be undone.</tr
         <translation>User data export started</translation>
     </message>
 </context>
+<context>
+    <name>UpdateChangelogDialog</name>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>本次更新内容</source>
+        <translation>What's new in this update</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>已更新到 %1，以下是这个版本带来的变化</source>
+        <translation>Updated to %1. Here's what changed in this version</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>更新完成，以下是这个版本带来的变化</source>
+        <translation>Update complete. Here's what changed in this version</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>滚动查看完整内容</source>
+        <translation>Scroll to see the full notes</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>更新已完成，感谢你的支持</source>
+        <translation>Update complete. Thanks for your support</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>我知道了</source>
+        <translation>Got it</translation>
+    </message>
+</context>
 </TS>

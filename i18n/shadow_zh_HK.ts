@@ -10646,4 +10646,37 @@
         <translation>已開始匯出使用者資料</translation>
     </message>
 </context>
+<context>
+    <name>UpdateChangelogDialog</name>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>本次更新内容</source>
+        <translation>本次更新內容</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>已更新到 %1，以下是这个版本带来的变化</source>
+        <translation>已更新到 %1，以下是這個版本帶來的變化</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>更新完成，以下是这个版本带来的变化</source>
+        <translation>更新完成，以下是這個版本帶來的變化</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>滚动查看完整内容</source>
+        <translation>捲動查看完整內容</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>更新已完成，感谢你的支持</source>
+        <translation>更新已完成，感謝你的支持</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>我知道了</source>
+        <translation>我知道了</translation>
+    </message>
+</context>
 </TS>

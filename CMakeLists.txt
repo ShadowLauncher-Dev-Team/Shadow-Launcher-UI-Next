@@ -59,6 +59,7 @@ set(SOURCES
     src/utils/logger.cpp
     src/utils/temp_tracker.cpp
     src/utils/token_crypto.cpp
+    src/utils/markdown_renderer.cpp
 
     # Core services (Phase 2 — added progressively)
     src/core/http_client.cpp
@@ -270,6 +271,7 @@ set_source_files_properties(ui/pages/VsOverviewPane.qml PROPERTIES QT_RESOURCE_A
 set_source_files_properties(ui/pages/VsLaunchPane.qml PROPERTIES QT_RESOURCE_ALIAS pages/VsLaunchPane.qml)
 set_source_files_properties(ui/pages/ResourceDetailPage.qml PROPERTIES QT_RESOURCE_ALIAS pages/ResourceDetailPage.qml)
 set_source_files_properties(ui/ToastHost.qml PROPERTIES QT_RESOURCE_ALIAS ToastHost.qml)
+set_source_files_properties(ui/UpdateChangelogDialog.qml PROPERTIES QT_RESOURCE_ALIAS UpdateChangelogDialog.qml)
 set_source_files_properties(ui/controls/SSlider.qml PROPERTIES QT_RESOURCE_ALIAS controls/SSlider.qml)
 set_source_files_properties(ui/pages/VsMemoryPane.qml PROPERTIES QT_RESOURCE_ALIAS pages/VsMemoryPane.qml)
 set_source_files_properties(ui/pages/VsToolsPane.qml PROPERTIES QT_RESOURCE_ALIAS pages/VsToolsPane.qml)
@@ -334,6 +336,7 @@ qt_add_qml_module(ShadowLauncher
         ui/pages/VsOverviewPane.qml
         ui/pages/VsLaunchPane.qml
         ui/ToastHost.qml
+        ui/UpdateChangelogDialog.qml
         ui/controls/SSwitch.qml
         ui/controls/SSegmented.qml
         ui/controls/SSelect.qml

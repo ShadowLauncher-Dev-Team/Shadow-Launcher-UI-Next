@@ -379,6 +379,8 @@ public:
     QString gameDir() const;
     QString appDataDir() const;
     QString appVersion() const;
+    /// Markdown（发布说明）→ Qt 富文本 HTML；palette 由 QML 传 Theme 颜色令牌（缺省深色）。
+    Q_INVOKABLE QString renderMarkdownHtml(const QString& markdown, const QVariantMap& palette = QVariantMap()) const;
     QString theme() const;
     bool devMode() const;
     bool agreementAccepted() const;
