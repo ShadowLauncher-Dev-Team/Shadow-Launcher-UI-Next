@@ -5,8 +5,10 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QMutex>
+#include <QMutexLocker>
+#include <QSaveFile>
 #include <QString>
-#include <QUuid>
 
 /// 跨版本 / 跨游戏目录共享的内容寻址缓存（SHA-1 文件名即校验值）。
 /// 参考 HMCL 的 Common Cache：下载并校验通过的文件落一份到应用数据目录，
@@ -48,11 +50,35 @@ inline void store(const QString& root, const QString& sha1, const QString& verif
     if (dst.isEmpty() || QFileInfo::exists(dst)) return;
     const QFileInfo srcInfo(verifiedPath);
     if (!srcInfo.exists() || !srcInfo.isFile() || srcInfo.size() <= 0) return;
-    QDir().mkpath(QFileInfo(dst).absolutePath());
-    const QString tmp = dst + QStringLiteral(".tmp-")
-        + QUuid::createUuid().toString(QUuid::Id128);
-    if (!QFile::copy(verifiedPath, tmp)) return;
-    if (!QFile::rename(tmp, dst)) QFile::remove(tmp);
+    // Windows 上多线程并发 mkpath 同一父目录（SHA-1/xx）偶发返回失败，导致后面的
+    // 缓存文件没写成；只把「建目录」串行化，文件复制仍可并行（不阻塞网络/主线程）。
+    {
+        static QMutex dirMutex;
+        QMutexLocker dirLock(&dirMutex);
+        QDir().mkpath(QFileInfo(dst).absolutePath());
+    }
+    // QSaveFile 自带同目录临时文件 + 原子提交；并发写同一 SHA-1 时后提交者的完整
+    // 副本覆盖前一个，不会留下半截缓存（实测 QFile::copy+rename 在并发下偶发失败）。
+    QFile src(verifiedPath);
+    if (!src.open(QIODevice::ReadOnly)) return;
+    QSaveFile out(dst);
+    if (!out.open(QIODevice::WriteOnly)) return;
+    char buf[64 * 1024];
+    while (!src.atEnd()) {
+        const qint64 n = src.read(buf, sizeof(buf));
+        if (n <= 0) {
+            if (src.error() != QFileDevice::NoError || !src.atEnd()) {
+                out.cancelWriting();
+                return;
+            }
+            break;
+        }
+        if (out.write(buf, n) != n) {
+            out.cancelWriting();
+            return;
+        }
+    }
+    out.commit();
 }
 
 } // namespace ShadowLauncher::ContentCache

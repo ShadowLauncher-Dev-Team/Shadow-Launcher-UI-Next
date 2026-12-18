@@ -70,6 +70,7 @@ set(SOURCES
     src/core/file_downloader.cpp
     src/core/asset_downloader.cpp
     src/core/version_downloader.cpp
+    src/core/single_get_downloader.cpp
     src/core/launcher.cpp
     src/core/mc_language.cpp
     src/core/geoip_service.cpp
@@ -792,11 +793,21 @@ if(SHADOW_BUILD_MODPACK_SELFTEST)
         src/core/version_downloader.cpp
         src/core/asset_downloader.cpp
         src/core/file_downloader.cpp
+        src/core/single_get_downloader.cpp
         src/core/http_client.cpp
         src/utils/logger.cpp
     )
     target_include_directories(DownloadConcurrencyTest PRIVATE src)
     target_link_libraries(DownloadConcurrencyTest PRIVATE Qt6::Core Qt6::Network Qt6::Concurrent)
+
+    # 统一单 GET 文件下载器：本地 HTTP 服务器覆盖成功/换源/超时/缓存/取消/暂停/限速
+    add_executable(SingleGetDownloaderTest
+        tests/test_single_get_downloader.cpp
+        src/core/single_get_downloader.cpp
+        src/utils/logger.cpp
+    )
+    target_include_directories(SingleGetDownloaderTest PRIVATE src)
+    target_link_libraries(SingleGetDownloaderTest PRIVATE Qt6::Core Qt6::Network)
 
     # 端口探测口径单测（2026-11-26 审计 E4）
     #   addPortForward 绑 0.0.0.0，探测必须同口径，否则通配被占时误判"可用"

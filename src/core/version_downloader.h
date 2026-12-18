@@ -13,6 +13,7 @@
 #include <QAtomicInt>
 #include <functional>
 #include "utils/types.h"
+#include "single_get_downloader.h"
 // Forward-declare (see version_downloader.cpp for full include)
 namespace ShadowDownloader { class FileDownloader; }
 class AssetDownloader;
@@ -163,6 +164,9 @@ private:
     /// 切镜像重下时据此清掉这些 assets，否则 AssetDownloader 的缓存预检查
     /// 会按「存在 + 尺寸一致」判命中，坏文件永远不会被重新拉取（2026-11-20）。
     void retryWithNextMirror(const QStringList& badPaths = QStringList());
+    void startUnifiedDownload(const QJsonObject& versionJson, const QString& versionId);
+    void appendUnifiedAssets();
+    void onUnifiedFinished(bool success, int failedCount, const QStringList& failedFiles);
 
     // --- Cross-downloader coordination ---
     void checkBothDownloadersDone();
@@ -187,6 +191,9 @@ private:
 
     ShadowDownloader::FileDownloader* m_downloader = nullptr;
     AssetDownloader* m_assetDownloader = nullptr;
+    SingleGetDownloader* m_singleDownloader = nullptr;
+    bool m_useUnifiedRun = false;
+    bool m_unifiedStarted = false;
 
     QAtomicInt m_completedFiles{0};
     QAtomicInt m_totalFiles{0};
