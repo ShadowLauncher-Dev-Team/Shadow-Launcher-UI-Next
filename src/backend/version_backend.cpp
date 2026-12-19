@@ -6246,6 +6246,19 @@ if (!loaderDlUrl.isEmpty()) {
             // 显式标志驱动：开始 active，完成/失败回调复位。
             if (auto* ds = dlSession(installName))
                 ds->loaderDownloadActive = true;
+            // 看门狗必须先于 downloadWithReply 创建，完成回调里立刻停掉它：
+            // downloadWithReply 完成后会自动 deleteLater 句柄，若看门狗还活着，
+            // 下一个 tick 再解引用 h 就是 UAF（实测整合包完成后 60s 卡死）。
+            auto* loaderWatchdog = new QTimer(this);
+            loaderWatchdog->setInterval(10000);
+            auto wdStopped = QSharedPointer<bool>::create(false);
+            auto stopWatchdog = [loaderWatchdog, wdStopped]() {
+                if (*wdStopped) return;
+                *wdStopped = true;
+                loaderWatchdog->stop();
+                loaderWatchdog->deleteLater();
+            };
+            auto downloadFinishedSync = QSharedPointer<bool>::create(false);
             HttpClient::DownloadHandle* h = HttpClient::instance().downloadWithReply(url, tmpPath,
                 [this, installName, loaderDlStepIdx, speedState](qint64 recv, qint64 total) {
                     // ── 2026-08-14 修复：进度真实反映下载状态，不提前到 100% ──
@@ -6292,7 +6305,9 @@ if (!loaderDlUrl.isEmpty()) {
                         if (instant > 0) ds->mlSpeed = instant;   // 窗口间保持旧值，不写 0
                     }
                 },
-                [this, installName, tmpPath, ctx, onData, onFail](bool ok, const QString& err) {
+                [this, installName, tmpPath, ctx, onData, onFail, stopWatchdog, downloadFinishedSync](bool ok, const QString& err) {
+                    *downloadFinishedSync = true;
+                    stopWatchdog();
                     if (ctx) ctx->loaderDlHandle = nullptr;
                     if (auto* ds = dlSession(installName))
                         ds->loaderDownloadActive = false;   // 2026-08-15 复位
@@ -6310,6 +6325,10 @@ if (!loaderDlUrl.isEmpty()) {
                     onData(data);
                 });
             if (ctx) ctx->loaderDlHandle = h;   // 供取消时 abort
+            if (*downloadFinishedSync) {
+                if (ctx) ctx->loaderDlHandle = nullptr;   // 同步完成时 h 已不再可引用
+                return;
+            }
 
             // ── 安装器下载看门狗（2026-11-05 实测卡死修复）──
             // 实测：真实整合包的 Forge 安装器在 8% 后 7 分钟零进展、无 done 回调、
@@ -6318,14 +6337,13 @@ if (!loaderDlUrl.isEmpty()) {
             // 连续 6 次（60s）不变 → abort，交给既有 done(false) 链路换源/失败；
             // 总时长 600s 再兜底 abort 一次（避免无限等待）。
             {
-                auto* wd = new QTimer(this);
-                wd->setInterval(10000);
+                QPointer<HttpClient::DownloadHandle> hGuard(h);
                 auto lastBytes = std::make_shared<qint64>(-1);
                 auto idle = std::make_shared<int>(0);
                 auto ticks = std::make_shared<int>(0);
-                connect(wd, &QTimer::timeout, this,
-                        [this, wd, h, installName, lastBytes, idle, ticks]() {
-                    if (!h || !h->isActive()) { wd->stop(); wd->deleteLater(); return; }
+                connect(loaderWatchdog, &QTimer::timeout, this,
+                        [this, hGuard, installName, lastBytes, idle, ticks, stopWatchdog]() {
+                    if (hGuard.isNull() || !hGuard->isActive()) { stopWatchdog(); return; }
                     ++(*ticks);
                     qint64 cur = 0;
                     if (auto* ds = dlSession(installName)) cur = ds->mlBytesDl;
@@ -6334,16 +6352,15 @@ if (!loaderDlUrl.isEmpty()) {
                             qCWarning(logVersion)
                                 << QStringLiteral("[追踪] 安装器下载无进展 %1s，abort 并换源: %2")
                                        .arg(*idle * 10).arg(installName);
-                            h->abort();
-                            wd->stop();
-                            wd->deleteLater();
+                            if (!hGuard.isNull()) hGuard->abort();
+                            stopWatchdog();
                         }
                     } else {
                         *lastBytes = cur;
                         *idle = 0;
                     }
                 });
-                wd->start();
+                loaderWatchdog->start();
             }
         };
 
