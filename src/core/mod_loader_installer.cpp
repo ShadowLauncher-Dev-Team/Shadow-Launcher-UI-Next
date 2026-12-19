@@ -3653,6 +3653,11 @@ ModLoaderInstaller::runBootstrapperSync(
     const int pollMs = 100;
     QStringList outputLines;
     int interestingCount = 0;   // 输出里的可疑行总数（主日志只落前 30 条）
+    // 可疑样例先收集，进程结束后一次性 qCWarning（批量只持一次日志锁/一次 flush）。
+    // 旧实现在 stderr 突发时（Forge 安装末尾常见 100+ 条 Cant Find Class）
+    // 由后台线程连续 qCWarning 30 次，每次都强制 flush 并持有全局日志锁，
+    // 与主线程/渲染线程日志争锁 → 安装末尾 UI 掉帧卡顿。
+    QStringList interestingSamples;
     bool procFinished = false;
 
     while (!procFinished && !result.timedOut) {
@@ -3683,8 +3688,8 @@ ModLoaderInstaller::runBootstrapperSync(
                 // 不再逐行落主日志：只留可疑行，且前 30 条封顶（一次安装几万行是常态）
                 if (installerLineIsInteresting(line)) {
                     ++interestingCount;
-                    if (interestingCount <= 30)
-                        qCWarning(logLoader) << QStringLiteral("[安装] ") + line;
+                    if (interestingSamples.size() < 30)
+                        interestingSamples.append(line);
                 }
                 // 关键词 → 步骤进度映射
                 if (onStepProgress) {
@@ -3724,8 +3729,8 @@ ModLoaderInstaller::runBootstrapperSync(
                 if (line.trimmed().isEmpty()) continue;
                 outputLines.append(line);
                 ++interestingCount;
-                if (interestingCount <= 30)
-                    qCWarning(logLoader) << QStringLiteral("[安装] ") + line;
+                if (interestingSamples.size() < 30)
+                    interestingSamples.append(line);
             }
         }
         // 兜底：两个通道都空且进程仍在跑 → 短暂等待避免忙轮询
@@ -3744,6 +3749,12 @@ ModLoaderInstaller::runBootstrapperSync(
     qCInfo(logLoader)
         << QStringLiteral("[安装] %1 安装器输出 %2 行，可疑 %3 行（前 30 条已记录；完整输出见 logs/installer-last.log）")
                .arg(loaderName).arg(outputLines.size()).arg(interestingCount);
+    if (!interestingSamples.isEmpty()) {
+        qCWarning(logLoader).noquote()
+            << QStringLiteral("[安装] %1 安装器可疑输出（前 %2 条）：\n%3")
+                   .arg(loaderName).arg(interestingSamples.size())
+                   .arg(interestingSamples.join(QLatin1Char('\n')));
+    }
 
     if (result.timedOut) {
         result.success = false;
