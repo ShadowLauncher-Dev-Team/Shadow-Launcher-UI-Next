@@ -85,6 +85,7 @@ private:
         Task task;
         int mirrorIndex = 0;
         int attempt = 0;
+        int order = 0;             // 调度顺序（小到大），由分层排队决定，不按到达时间乱序
         qint64 countedBytes = 0;   // bytes currently included in m_downloadedBytes for this item
         QByteArray resumeData;     // 已收前缀：断连续传（Range: bytes=N-）用，不重复下已收字节
         bool cacheChecked = false;
@@ -165,7 +166,6 @@ private:
     qint64 m_currentSpeedBps = 0;
     qint64 m_lastSpeedBytes = 0;
     qint64 m_lastSpeedMs = 0;
-    qint64 m_lastBytesAdvanceMs = 0;
     qint64 m_lastProgressEmitMs = 0;
 
     // Token bucket for optional speed limit (async throttling; never blocks GUI thread).

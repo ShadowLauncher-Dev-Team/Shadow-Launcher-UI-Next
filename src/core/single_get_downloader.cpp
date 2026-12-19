@@ -85,17 +85,16 @@ SingleGetDownloader::SingleGetDownloader(QObject* parent)
     connect(m_progressTimer, &QTimer::timeout, this, [this]() {
         if (m_state != Running && m_state != Paused) return;
         const qint64 now = m_runClock.elapsed();
-        if (m_downloadedBytes > m_lastSpeedBytes) {
+        // 1 秒窗口平均速度：既用于日志监控，也避免 100ms 瞬时值忽高忽低误导 UI。
+        if (now - m_lastSpeedMs >= 1000) {
             const qint64 dt = qMax<qint64>(1, now - m_lastSpeedMs);
-            m_currentSpeedBps = (m_downloadedBytes - m_lastSpeedBytes) * 1000 / dt;
+            m_currentSpeedBps = m_downloadedBytes > m_lastSpeedBytes
+                ? (m_downloadedBytes - m_lastSpeedBytes) * 1000 / dt : 0;
             m_lastSpeedBytes = m_downloadedBytes;
             m_lastSpeedMs = now;
-            m_lastBytesAdvanceMs = now;
-        } else if (now - m_lastBytesAdvanceMs >= 1500) {
-            m_currentSpeedBps = 0;
         }
         static qint64 s_lastLogMs = 0;   // 仅诊断节流；实例无关，避免每实例重置刷屏
-        if (now - s_lastLogMs >= 5000) {
+        if (now - s_lastLogMs >= 1000) {
             s_lastLogMs = now;
             qCInfo(logSingleGet) << QStringLiteral("进度 %1/%2 在途=%3 待发=%4 预检=%5 重试=%6 写入=%7 已下=%8MB 速度=%9MB/s")
                 .arg(m_completedFiles).arg(m_totalFiles).arg(m_inFlight.size())
@@ -112,8 +111,7 @@ SingleGetDownloader::SingleGetDownloader(QObject* parent)
         if (m_state != Running || m_speedLimitBps > 0) return;
         const qint64 now = m_runClock.elapsed();
         // 尾程（队列空、只剩少数在途）没有带宽/队列竞争，仍超过 8 秒未完的非大文件
-        // 基本是慢连接/坏边缘；直接中止换连接/换源，避免 3 个文件拖出 10+ 秒尾巴。
-        // 大文件（client.jar 等 >16MB）给 30 秒，避免误杀正常单连接下载。
+        // 基本是慢连接/坏边缘；直接中止换连接/换源。大文件给 15 秒。
         const bool tail = m_pending.isEmpty() && m_retryPending == 0
             && m_inFlight.size() <= 24;
         QList<QNetworkReply*> toAbort;
@@ -122,9 +120,7 @@ SingleGetDownloader::SingleGetDownloader(QObject* parent)
             if (!f || f->abortByWatchdog) continue;
             qint64 limit = f->wallMs;
             if (tail) {
-            // 大文件（client.jar）同一条连接在并发期只分到 ~1MB/s，尾程换一条新连接
-            // 实测能到 10MB+/s；尾程超过 15s 仍未完成就换连接，避免 30s 被单个 jar 拖住。
-            const qint64 tailLimit = (f->item->task.size > 1LL * 1024 * 1024) ? 15000 : 8000;
+                const qint64 tailLimit = (f->item->task.size > 1LL * 1024 * 1024) ? 15000 : 8000;
                 limit = qMin(limit, tailLimit);
             }
             if (now - f->attemptStartMs >= limit) {
@@ -218,7 +214,6 @@ void SingleGetDownloader::start(const QVector<Task>& tasks)
     m_currentSpeedBps = 0;
     m_lastSpeedBytes = 0;
     m_lastSpeedMs = m_runClock.elapsed();
-    m_lastBytesAdvanceMs = m_lastSpeedMs;
     m_lastProgressEmitMs = 0;
     if (m_speedLimitBps > 0) {
         m_limitTokens = qMax<qint64>(16 * 1024, static_cast<qint64>(m_speedLimitBps * 0.25));
@@ -240,11 +235,47 @@ void SingleGetDownloader::start(const QVector<Task>& tasks)
         m_totalFiles++;
         if (t.size > 0) m_totalBytes += t.size;
     }
-    // 大文件先发：避免 5~15MB 的资源/库落到尾部才排队。
+    // 大文件先发；但当文件数很多（MC 本体）时，把一小批最大的文件交错放到小文件阶段，
+    // 否则最后 4000+ 个 10KB 级小文件只能受「请求速率」限制，字节速度会跌到 ~3MB/s。
+    // 这些预留大文件与小文件并行，把尾程字节速度保持在 10MB/s 以上；不增加任何状态。
     std::stable_sort(items.begin(), items.end(),
                      [](const std::shared_ptr<Item>& a, const std::shared_ptr<Item>& b) {
                          return a->task.size > b->task.size;
                      });
+    if (items.size() >= 256) {
+        const qint64 deferTarget = qMax<qint64>(32LL * 1024 * 1024, m_totalBytes / 5);
+        QVector<std::shared_ptr<Item>> deferred;
+        qint64 deferredBytes = 0;
+        for (const auto& it : items) {
+            if (deferred.size() >= 16 || it->task.size < 2LL * 1024 * 1024) break;
+            if (!deferred.isEmpty() && deferredBytes + it->task.size > deferTarget) break;
+            deferred.append(it);
+            deferredBytes += it->task.size;
+        }
+        if (!deferred.isEmpty()) {
+            QVector<std::shared_ptr<Item>> big, tiny;
+            for (const auto& it : items) {
+                if (deferred.contains(it)) continue;
+                if (it->task.size <= 64 * 1024) tiny.append(it);
+                else big.append(it);
+            }
+            QVector<std::shared_ptr<Item>> ordered;
+            ordered.reserve(items.size());
+            for (const auto& it : big) ordered.append(it);
+            // 小的预留先出场，最大的（client.jar）压轴；均匀插入 tiny 队列。
+            std::reverse(deferred.begin(), deferred.end());
+            const int chunks = deferred.size();
+            const int step = qMax(1, tiny.size() / chunks);
+            int d = 0;
+            for (int ti = 0; ti < tiny.size(); ++ti) {
+                if (d < chunks && ti == d * step) ordered.append(deferred[d++]);
+                ordered.append(tiny[ti]);
+            }
+            while (d < chunks) ordered.append(deferred[d++]);
+            items = ordered;
+        }
+    }
+    for (int i = 0; i < items.size(); ++i) items[i]->order = i;
 
     qCInfo(logSingleGet) << QStringLiteral("启动 文件数=%1 并发=%2 缓存目录=%3")
         .arg(m_totalFiles).arg(m_maxConcurrent).arg(m_contentCacheDir);
@@ -332,7 +363,6 @@ void SingleGetDownloader::onPrecheckResult(const std::shared_ptr<Item>& item, bo
         m_cacheHits++;
         m_cacheBytes += sz;
         m_downloadedBytes += sz;
-        m_lastBytesAdvanceMs = m_runClock.elapsed();
         emit fileProgress(item->task.sources.value(0), item->task.name, sz, qMax(sz, item->task.size),
                           item->task.savePath);
         emit fileFinished(item->task.savePath, true);
@@ -350,7 +380,7 @@ void SingleGetDownloader::enqueuePendingBySize(const std::shared_ptr<Item>& item
     int lo = 0, hi = m_pending.size();
     while (lo < hi) {
         const int mid = (lo + hi) / 2;
-        if (m_pending.at(mid)->task.size >= item->task.size) lo = mid + 1;
+        if (m_pending.at(mid)->order < item->order) lo = mid + 1;
         else hi = mid;
     }
     m_pending.insert(lo, item);
@@ -464,7 +494,6 @@ void SingleGetDownloader::processChunk(Flight* f, const QByteArray& chunk)
     f->item->countedBytes += n;
     m_downloadedBytes += n;
     const qint64 now = m_runClock.elapsed();
-    m_lastBytesAdvanceMs = now;
     if (now - f->lastEmitMs >= kFileProgressEmitMs) {
         f->lastEmitMs = now;
         qint64 total = f->item->task.size;
@@ -643,7 +672,6 @@ void SingleGetDownloader::onWriteFinished(const std::shared_ptr<Item>& item, boo
     item->finished = true;
     m_completedFiles++;
     const qint64 sz = item->countedBytes;
-    m_lastBytesAdvanceMs = m_runClock.elapsed();
     const QString savePath = item->task.savePath;
     const QString name = item->task.name;
 
@@ -784,7 +812,6 @@ void SingleGetDownloader::resume()
     m_state = Running;
     m_lastSpeedBytes = m_downloadedBytes;
     m_lastSpeedMs = m_runClock.elapsed();
-    m_lastBytesAdvanceMs = m_lastSpeedMs;
     if (m_speedLimitBps > 0) m_limitLastRefillMs = m_lastSpeedMs;
     emit logMessage(QStringLiteral("[统一下载] 已恢复"));
     dispatch();
