@@ -124,6 +124,9 @@ struct MergedInstallContext {
     /// 与 failed 分开：failed 表示"安装失败待重试"，abandoned 表示"对象即将销毁，禁止再碰"。
     bool abandoned = false;
     QString failReason;
+    /// 最终产物从 tempDir 拷贝到 gameDir 的后台任务状态（避免主线程同步拷贝冻结 UI）。
+    bool finalizeCopyRunning = false;
+    std::shared_ptr<QAtomicInt> finalizeCopyCancel;
 
     // ── 加载器失败重试状态 ──
     bool installFailed = false;           // 终态失败（保留卡片供手动重试，不再阻塞安装态）
@@ -471,6 +474,9 @@ private:
     bool hasActiveMergedContexts() const;
     /// 合并安装失败的统一终态收尾：标失败 + 保留卡片（可重试）+ 复位安装态
     void finalizeMergedFailure(const QString& installId, const QString& errMsg);
+    /// 后台最终拷贝完成（主线程）：校验产物、清理/失败收尾或 finishInstall。
+    void finalizeMergedCopyResult(const QString& installId, const QString& tempDir,
+                                  bool copyOk, bool cancelled);
     /// 启动加载器主文件下载链（Forge/NeoForge）；重试时复用（MC 已下好）。
     void beginLoaderDownload(const QString& installId);
     /// 判断加载器错误是否属于「可自动重试型」（网络/超时类）；配置/校验类不回滚重试

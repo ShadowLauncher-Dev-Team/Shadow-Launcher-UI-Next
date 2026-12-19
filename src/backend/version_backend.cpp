@@ -1845,9 +1845,11 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
                         }
                     }
                     const bool mcBusy = !mcVer.isEmpty() && m_downloaders.contains(mcVer);
-                    if (!mcBusy && m_mergedContexts.contains(id))
+                    auto* curCtx = m_mergedContexts.value(id, nullptr);
+                    const bool copyBusy = curCtx && curCtx->finalizeCopyRunning;
+                    if (!mcBusy && m_mergedContexts.contains(id) && !copyBusy)
                         destroyMergedContext(id);
-                    if (!m_mergedContexts.contains(id) && QDir(dir).exists()) {
+                    if (!copyBusy && !m_mergedContexts.contains(id) && QDir(dir).exists()) {
                         QDir d(dir);
                         if (d.removeRecursively() && !QDir(dir).exists()) {
                             TempTracker::forget(dir);
@@ -1927,6 +1929,11 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
                 qCInfo(logVersion) << QStringLiteral("[取消] 同步安装执行中，等待 installer finished 后统一销毁 id=%1")
                     .arg(versionId);
                 // 不动 m_mergedContexts，等 finished handler 销毁
+            } else if (ctx && ctx->finalizeCopyRunning) {
+                // 最终产物正在后台从 tempDir 拷到 gameDir：不能立刻删 tempDir/目标目录。
+                // 置取消标记让 worker 在文件间尽快退出，finalizeMergedCopyResult 负责清理。
+                qCInfo(logVersion) << QStringLiteral("[取消] 最终拷贝后台执行中，等待拷贝停止后统一销毁 id=%1").arg(versionId);
+                if (ctx->finalizeCopyCancel) ctx->finalizeCopyCancel->storeRelease(1);
             } else {
                 // MC download is already done (e.g. Forge installer running), or no
                 // MC version to download. No worker threads writing to tempDir —
@@ -9582,11 +9589,12 @@ void VersionBackend::startUserDataImport(const QString& installId)
 
 // ── Helper: recursive copy skipping existing files ──
 // 每个文件复制后校验目标大小与源一致；不一致则删除目标残缺文件并返回 false（调用方应终止安装）。
-static bool copyRecursiveMissing(const QString& srcDir, const QString& dstDir)
+static bool copyRecursiveMissing(const QString& srcDir, const QString& dstDir, QAtomicInt* cancel = nullptr)
 {
     QDirIterator it(srcDir, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
     QDir sDir(srcDir);
     while (it.hasNext()) {
+        if (cancel && cancel->loadAcquire()) return false;
         it.next();
         const QString relPath = sDir.relativeFilePath(it.filePath());
         const QString dstPath = dstDir + QStringLiteral("/") + relPath;
@@ -9635,6 +9643,92 @@ static bool copyRecursiveMissing(const QString& srcDir, const QString& dstDir)
 }
 
 
+
+// 后台最终拷贝完成后的主线程收尾：断言产物 → 成功 finishInstall / 失败清理 / 取消收尾。
+void VersionBackend::finalizeMergedCopyResult(const QString& installId, const QString& tempDir,
+                                              bool copyOk, bool cancelled)
+{
+    Q_UNUSED(tempDir);
+    auto* ctx = m_mergedContexts.value(installId, nullptr);
+    if (ctx) {
+        ctx->finalizeCopyRunning = false;
+        ctx->finalizeCopyCancel.reset();
+    }
+    const bool aborted = cancelled || !ctx || ctx->failed || ctx->abandoned;
+    auto* ds = dlSession(installId);
+    if (aborted) {
+        qCInfo(logVersion) << QStringLiteral("[取消] 最终拷贝后台任务已中止: id=%1 (%2)").arg(installId)
+                                  .arg(cancelled ? QStringLiteral("copy cancelled") : QStringLiteral("context gone/failed"));
+        destroyMergedContext(installId);
+        if (!m_gameDir.isEmpty())
+            cleanupCanceledVersion(installId, m_gameDir);
+        return;
+    }
+
+    const QString dstVer = m_gameDir + QStringLiteral("/versions/") + installId;
+    // ── 产物断言（2026-12-17）：成功前必须确认核心 JAR 与版本 JSON 都在 ──
+    // 加载器安装器各路径旧实现会在「没找到原版核心 / 复制失败」时只打 warning
+    // 仍 emit finished(true)。这里做最后一道闸：缺任一关键产物 → 走失败分支，
+    // 绝不允许「安装完成」后启动才报「核心 Jar 未找到」。
+    if (copyOk && QDir(dstVer).exists()) {
+        const QFileInfo jarFi(dstVer + QStringLiteral("/") + installId + QStringLiteral(".jar"));
+        const QFileInfo jsonFi(dstVer + QStringLiteral("/") + installId + QStringLiteral(".json"));
+        if (!jarFi.exists() || !jarFi.isFile() || jarFi.size() <= 0
+            || !jsonFi.exists() || !jsonFi.isFile() || jsonFi.size() <= 0) {
+            copyOk = false;
+            qCCritical(logVersion) << QStringLiteral("[安装] 安装产物不完整: jar=%1(%2B) json=%3(%4B)")
+                .arg(jarFi.exists() ? 1 : 0).arg(jarFi.size())
+                .arg(jsonFi.exists() ? 1 : 0).arg(jsonFi.size());
+        }
+    }
+    if (!copyOk) {
+        // 残缺拷贝：删除目标版本文件夹并抛出安装失败
+        emit logMessage(tr("[失败] 安装文件拷贝校验失败，已清理残缺产物"));
+        if (ds) {
+            for (int i = 0; i < ds->steps.size(); i++)
+                updateStep(installId, i, QStringLiteral("failed"), 0);
+            ds->markFailed(tr("安装文件拷贝校验失败（文件不完整）"));
+        }
+        if (!m_gameDir.isEmpty())
+            cleanupCanceledVersion(installId, m_gameDir);
+        destroyMergedContext(installId);
+        setInstalling(false);
+        startNextFromQueue();
+        emit installFinished(false);
+        return;
+    }
+
+    // 拷贝真正完成后才把步骤标 completed / 进度置 1.0，避免后台拷贝期间 QML 误报完成。
+    if (ds) {
+        for (int i = 0; i < ds->steps.size(); i++)
+            updateStep(installId, i, QStringLiteral("completed"), 100);
+        ds->m_rawTotalProgress = 1.0;
+        ds->smoothProgress = 1.0;
+    }
+
+    // ── 清理原版 MC 版本文件夹 —— 已删除（P0 数据丢失，2026-11-25）──
+    // 成功路径不允许删除任何用户已存在的目录（见 cleanupCanceledVersion 的"本次新建"守卫）。
+    if (ds && !ds->mcVersion.isEmpty())
+        refreshInstalled();   // 列表对账，但不删任何目录
+
+    emit logMessage(tr("安装完成"));
+    setInstallPhase(tr("完成"));
+    refreshInstalled();
+    refreshInstalled();
+    // ── Fabric API 未下载完：标记封装完成但暂不收尾，等 API 完成后统一 finishInstall ──
+    if (ds && ds->fabricApiPending) {
+        auto* ctx2 = m_mergedContexts.value(installId, nullptr);
+        if (ctx2) ctx2->bootstrapperDone = true;
+        qCInfo(logVersion) << QStringLiteral("[TRACE-f] 封装+copy 完成 ctx2=%1 等待 Fabric API 后收尾")
+            .arg(ctx2 ? QStringLiteral("yes") : QStringLiteral("NULL"));
+        // 等 API：不 finishInstall、不复位安装状态、不发 installFinished（避免 QML 提前收尾）
+        return;
+    }
+    finishInstall(installId);
+    setInstalling(false);
+    startNextFromQueue();
+    emit installFinished(true);
+}
 
 // ── MergedInstallContext lifecycle ──
 
@@ -9698,160 +9792,112 @@ MergedInstallContext* VersionBackend::createMergedContext(const QString& install
                 return;
             }
             if (success) {
-                if (ds) {
-                    for (int i = 0; i < ds->steps.size(); i++)
-                        updateStep(installId, i, QStringLiteral("completed"), 100);
-                    ds->m_rawTotalProgress = 1.0;
-                    ds->smoothProgress = 1.0;
-                }
-
-                // ── Copy installer output from temp dir to real game dir ──
-                // 1. Copy version folder (installName JSON + JAR)
+                // 最终产物从临时目录拷贝到真实游戏目录（版本文件夹 + libraries + assets，
+                // 5000+ 文件/几百 MB）。旧实现在主线程同步 copyRecursiveMissing，校验刚结束
+                // 就冻结 UI 约 1~1.7s；现在整段放后台线程，主线程只接收结果做收尾。
+                // 步骤完成态/进度 1.0 也等拷贝完成后再置，避免 QML 在拷贝期间误报完成。
                 const QString srcVer = tempDir + QStringLiteral("/versions/") + installId;
                 const QString dstVer = m_gameDir + QStringLiteral("/versions/") + installId;
-                bool copyOk = true;
-                // 记录"这个目录是本次安装新建的"：cleanupCanceledVersion 只肯删这类目录
-                // （用户已有的版本目录一律不动，见该函数开头的四个守卫）。
                 const bool dstVerExisted = QDir(dstVer).exists();
                 if (!dstVerExisted)
                     m_installCreatedDirs.insert(QDir::cleanPath(dstVer));
                 qCInfo(logVersion) << QStringLiteral("[TRACE-f] copy: srcVer=%1 exists=%2 dstVer=%3")
                     .arg(srcVer).arg(QDir(srcVer).exists() ? 1 : 0).arg(dstVer);
-                if (QDir(srcVer).exists()) {
-                    QDir().mkpath(dstVer);
-                    if (!copyRecursiveMissing(srcVer, dstVer)) {
-                        copyOk = false;
-                        qCWarning(logVersion) << QStringLiteral("[安装] 版本文件夹拷贝校验失败: %1").arg(srcVer);
-                    } else {
-                        qDebug() << "[install] Copied version folder:" << srcVer << "->" << dstVer;
-                        qCInfo(logVersion) << QStringLiteral("[TRACE-f] copy done, dstVer files: %1")
-                            .arg(QDir(dstVer).entryList(QDir::Files).join(QLatin1Char(',')));
-                    }
-                } else {
-                    // ── OptiFine（QProcess 安装器模式）：安装器自己决定产物文件夹名，
-                    //    它不等于用户填的安装名（如 1.21.4-OptiFine_HD_U_J3）。
-                    //    旧实现把产物按"安装器文件夹名"复制，用户填的 installName 只剩一个
-                    //    .isolated 空壳目录 —— 列表里点得动、点进去什么也没有（P1 实测）。
-                    //    新实现：产物落进 dstVer(=installName)，再把里面的 <producer>.json/.jar
-                    //    改名成 <installName>.* 并改写 JSON 的 id 字段。
-                    const QString mcVerForScan = ds ? ds->mcVersion : QString();
-                    QDir tvDir(tempDir + QStringLiteral("/versions"));
-                    const QStringList extraDirs = tvDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-                    QString producerDir;
-                    for (const QString& d : extraDirs) {
-                        if (d == mcVerForScan || d == installId) continue;
-                        const QString cand = tempDir + QStringLiteral("/versions/") + d;
-                        if (QFileInfo::exists(cand + QStringLiteral("/") + d + QStringLiteral(".json"))) {
-                            producerDir = d;
-                            break;
-                        }
-                    }
-                    if (producerDir.isEmpty()) {
-                        // 找不到可识别的产物：既不留空壳目录，也不能报"安装成功"（产物根本不存在）
-                        m_installCreatedDirs.remove(QDir::cleanPath(dstVer));
-                        if (!dstVerExisted) QDir(dstVer).removeRecursively();
-                        copyOk = false;
-                        qCWarning(logVersion) << QStringLiteral("[TRACE-f] srcVer 不存在且安装器无产物，版本文件夹拷贝失败: %1").arg(srcVer);
-                    } else {
+                const QString gameDir = m_gameDir;
+                const QString mcVerForScan = ds ? ds->mcVersion : QString();
+                auto copyToken = std::make_shared<QAtomicInt>(0);
+                if (auto* cctx = m_mergedContexts.value(installId, nullptr)) {
+                    cctx->finalizeCopyRunning = true;
+                    cctx->finalizeCopyCancel = copyToken;
+                }
+                QPointer<VersionBackend> self(this);
+                QThreadPool::globalInstance()->start(
+                    [installId, tempDir, srcVer, dstVer, gameDir, mcVerForScan, dstVerExisted, copyToken, self]() {
+                    bool copyOk = copyToken->loadAcquire() == 0;
+                    if (copyOk && QDir(srcVer).exists()) {
                         QDir().mkpath(dstVer);
-                        const QString producerPath = tempDir + QStringLiteral("/versions/") + producerDir;
-                        if (!copyRecursiveMissing(producerPath, dstVer)) {
+                        if (!copyRecursiveMissing(srcVer, dstVer, copyToken.get())) {
                             copyOk = false;
-                            qCWarning(logVersion) << QStringLiteral("[安装] OptiFine 版本文件夹拷贝校验失败: %1").arg(producerPath);
-                        } else if (!rewireVersionDirToId(dstVer, producerDir, installId)) {
-                            copyOk = false;
-                            qCWarning(logVersion) << QStringLiteral("[安装] OptiFine 产物改名失败(期望 %1): %2")
-                                .arg(installId, producerDir);
+                            if (!copyToken->loadAcquire())
+                                qCWarning(logVersion) << QStringLiteral("[安装] 版本文件夹拷贝校验失败: %1").arg(srcVer);
                         } else {
-                            qCInfo(logVersion) << QStringLiteral("[安装] OptiFine 产物已落到用户安装名: %1 (安装器原名 %2)")
-                                .arg(installId, producerDir);
+                            qCInfo(logVersion) << QStringLiteral("[TRACE-f] copy done, dstVer files: %1")
+                                .arg(QDir(dstVer).entryList(QDir::Files).join(QLatin1Char(',')));
+                        }
+                    } else if (copyOk) {
+                        // ── OptiFine（QProcess 安装器模式）：安装器自己决定产物文件夹名，
+                        //    它不等于用户填的安装名（如 1.21.4-OptiFine_HD_U_J3）。
+                        //    新实现：产物落进 dstVer(=installName)，再把里面的 <producer>.json/.jar
+                        //    改名成 <installName>.* 并改写 JSON 的 id 字段。
+                        QDir tvDir(tempDir + QStringLiteral("/versions"));
+                        const QStringList extraDirs = tvDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+                        QString producerDir;
+                        for (const QString& d : extraDirs) {
+                            if (d == mcVerForScan || d == installId) continue;
+                            const QString cand = tempDir + QStringLiteral("/versions/") + d;
+                            if (QFileInfo::exists(cand + QStringLiteral("/") + d + QStringLiteral(".json"))) {
+                                producerDir = d;
+                                break;
+                            }
+                        }
+                        if (producerDir.isEmpty()) {
+                            if (!dstVerExisted) QDir(dstVer).removeRecursively();
+                            copyOk = false;
+                            qCWarning(logVersion) << QStringLiteral("[TRACE-f] srcVer 不存在且安装器无产物，版本文件夹拷贝失败: %1").arg(srcVer);
+                        } else {
+                            QDir().mkpath(dstVer);
+                            const QString producerPath = tempDir + QStringLiteral("/versions/") + producerDir;
+                            if (!copyRecursiveMissing(producerPath, dstVer, copyToken.get())) {
+                                copyOk = false;
+                                if (!copyToken->loadAcquire())
+                                    qCWarning(logVersion) << QStringLiteral("[安装] OptiFine 版本文件夹拷贝校验失败: %1").arg(producerPath);
+                            } else if (!rewireVersionDirToId(dstVer, producerDir, installId)) {
+                                copyOk = false;
+                                qCWarning(logVersion) << QStringLiteral("[安装] OptiFine 产物改名失败(期望 %1): %2")
+                                    .arg(installId, producerDir);
+                            } else {
+                                qCInfo(logVersion) << QStringLiteral("[安装] OptiFine 产物已落到用户安装名: %1 (安装器原名 %2)")
+                                    .arg(installId, producerDir);
+                            }
                         }
                     }
-                }
 
-                // 2. Copy libraries (skip existing)
-                const QString srcLib = tempDir + QStringLiteral("/libraries");
-                const QString dstLib = m_gameDir + QStringLiteral("/libraries");
-                if (copyOk && QDir(srcLib).exists()) {
-                    QDir().mkpath(dstLib);
-                    if (!copyRecursiveMissing(srcLib, dstLib)) {
-                        copyOk = false;
-                        qCWarning(logVersion) << QStringLiteral("[安装] 库文件拷贝校验失败: %1").arg(srcLib);
-                    } else {
-                        qDebug() << "[install] Copied libraries (missing only):" << srcLib;
+                    // 2. Copy libraries (skip existing)
+                    const QString srcLib = tempDir + QStringLiteral("/libraries");
+                    const QString dstLib = gameDir + QStringLiteral("/libraries");
+                    if (copyOk && QDir(srcLib).exists()) {
+                        QDir().mkpath(dstLib);
+                        if (!copyRecursiveMissing(srcLib, dstLib, copyToken.get())) {
+                            copyOk = false;
+                            if (!copyToken->loadAcquire())
+                                qCWarning(logVersion) << QStringLiteral("[安装] 库文件拷贝校验失败: %1").arg(srcLib);
+                        } else {
+                            qCInfo(logVersion) << QStringLiteral("[安装] 库文件拷贝完成: %1").arg(srcLib);
+                        }
                     }
-                }
 
-                // 3. Copy assets (skip existing)
-                const QString srcAssets = tempDir + QStringLiteral("/assets");
-                const QString dstAssets = m_gameDir + QStringLiteral("/assets");
-                if (copyOk && QDir(srcAssets).exists()) {
-                    QDir().mkpath(dstAssets);
-                    if (!copyRecursiveMissing(srcAssets, dstAssets)) {
-                        copyOk = false;
-                        qCWarning(logVersion) << QStringLiteral("[安装] 资源文件拷贝校验失败: %1").arg(srcAssets);
-                    } else {
-                        qDebug() << "[install] Copied assets (missing only):" << srcAssets;
+                    // 3. Copy assets (skip existing)
+                    const QString srcAssets = tempDir + QStringLiteral("/assets");
+                    const QString dstAssets = gameDir + QStringLiteral("/assets");
+                    if (copyOk && QDir(srcAssets).exists()) {
+                        QDir().mkpath(dstAssets);
+                        if (!copyRecursiveMissing(srcAssets, dstAssets, copyToken.get())) {
+                            copyOk = false;
+                            if (!copyToken->loadAcquire())
+                                qCWarning(logVersion) << QStringLiteral("[安装] 资源文件拷贝校验失败: %1").arg(srcAssets);
+                        } else {
+                            qCInfo(logVersion) << QStringLiteral("[安装] 资源文件拷贝完成: %1").arg(srcAssets);
+                        }
                     }
-                }
 
-                // ── 产物断言（2026-12-17）：成功前必须确认核心 JAR 与版本 JSON 都在 ──
-                // 加载器安装器各路径旧实现会在「没找到原版核心 / 复制失败」时只打 warning
-                // 仍 emit finished(true)。这里做最后一道闸：缺任一关键产物 → 走失败分支，
-                // 绝不允许「安装完成」后启动才报「核心 Jar 未找到」。
-                if (copyOk && QDir(dstVer).exists()) {
-                    const QFileInfo jarFi(dstVer + QStringLiteral("/") + installId + QStringLiteral(".jar"));
-                    const QFileInfo jsonFi(dstVer + QStringLiteral("/") + installId + QStringLiteral(".json"));
-                    if (!jarFi.exists() || !jarFi.isFile() || jarFi.size() <= 0
-                        || !jsonFi.exists() || !jsonFi.isFile() || jsonFi.size() <= 0) {
-                        copyOk = false;
-                        qCCritical(logVersion) << QStringLiteral("[安装] 安装产物不完整: jar=%1(%2B) json=%3(%4B)")
-                            .arg(jarFi.exists() ? 1 : 0).arg(jarFi.size())
-                            .arg(jsonFi.exists() ? 1 : 0).arg(jsonFi.size());
+                    const bool cancelled = copyToken->loadAcquire() != 0;
+                    if (auto* app = QCoreApplication::instance()) {
+                        QMetaObject::invokeMethod(app, [self, installId, tempDir, copyOk, cancelled]() {
+                            if (self) self->finalizeMergedCopyResult(installId, tempDir, copyOk, cancelled);
+                        }, Qt::QueuedConnection);
                     }
-                }
-
-                if (!copyOk) {
-                    // 残缺拷贝：删除目标版本文件夹并抛出安装失败
-                    emit logMessage(tr("[失败] 安装文件拷贝校验失败，已清理残缺产物"));
-                    if (ds) {
-                        for (int i = 0; i < ds->steps.size(); i++)
-                            updateStep(installId, i, QStringLiteral("failed"), 0);
-                        ds->markFailed(tr("安装文件拷贝校验失败（文件不完整）"));
-                    }
-                    if (!m_gameDir.isEmpty())
-                        cleanupCanceledVersion(installId, m_gameDir);
-                    destroyMergedContext(installId);
-                    setInstalling(false);
-                    startNextFromQueue();
-                    emit installFinished(false);
-                    return;
-                }
-
-                // ── 清理原版 MC 版本文件夹 —— 已删除（P0 数据丢失，2026-11-25）──
-                // 旧实现：OptiFine/Forge 安装**成功**后调 cleanupCanceledVersion(ds->mcVersion)，
-                // 把用户原本就有的原版版本目录整目录删掉（1.21.4 消失；26.2 仅因有 saves/ 幸存）。
-                // 成功路径不允许删除任何用户已存在的目录（见 cleanupCanceledVersion 的"本次新建"守卫）。
-                if (ds && !ds->mcVersion.isEmpty())
-                    refreshInstalled();   // 列表对账，但不删任何目录
-
-                emit logMessage(tr("安装完成"));
-                setInstallPhase(tr("完成"));
-                refreshInstalled();
-                refreshInstalled();
-                // ── Fabric API 未下载完：标记封装完成但暂不收尾，等 API 完成后统一 finishInstall ──
-                // （原逻辑 API 完成回调里 !bootstrapperDone 直接 finishInstall → 封装没跑 → 版本残缺；
-                //   这里抢先 finishInstall → API 文件没下载完 → 丢失）
-                if (ds && ds->fabricApiPending) {
-                    auto* ctx2 = m_mergedContexts.value(installId, nullptr);
-                    if (ctx2) ctx2->bootstrapperDone = true;
-                    qCInfo(logVersion) << QStringLiteral("[TRACE-f] 封装+copy 完成 ctx2=%1 等待 Fabric API 后收尾")
-                        .arg(ctx2 ? QStringLiteral("yes") : QStringLiteral("NULL"));
-                    // 等 API：不 finishInstall、不复位安装状态、不发 installFinished（避免 QML 提前收尾）
-                    return;
-                } else {
-                    finishInstall(installId);
-                }
+                });
+                return;
             } else {
                 const QString failErr = errMsg.isEmpty() ? tr("模组加载器安装失败") : errMsg;
                 // ── 可重试型安装失败自动重装 1 次（网络/超时类；配置/校验类直接终态）──
@@ -10209,6 +10255,13 @@ int VersionBackend::cleanupOrphanTempDirsIfIdle()
 
 void VersionBackend::destroyMergedContext(const QString& installId)
 {
+    if (auto* c = m_mergedContexts.value(installId, nullptr); c && c->finalizeCopyRunning) {
+        // 最终拷贝仍读 tempDir：只发取消，真正销毁等 finalizeMergedCopyResult。
+        c->failed = true;
+        if (c->finalizeCopyCancel) c->finalizeCopyCancel->storeRelease(1);
+        qCInfo(logVersion) << QStringLiteral("[取消] destroyMergedContext 延后到最终拷贝结束: %1").arg(installId);
+        return;
+    }
     auto* ctx = m_mergedContexts.take(installId);
     if (!ctx) return;
 
