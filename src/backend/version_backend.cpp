@@ -3563,11 +3563,10 @@ void VersionBackend::updateDownloadProgress(const QString& versionId,
 
     st.total = tf;
 
-    // ── Speed: 单一数据源——网络字节（排除 cache）EMA，带时间常数衰减 ──
-    //    updateDownloadProgress 由引擎 speedTick 每 100ms 持续驱动（停流也触发），
-    //    每次调用先做指数衰减：无数据时数值平滑回落归零（τ≈1.5s，替代旧的
-    //    "30s 无数据才跳零"——后者导致界面速度悬浮不落）。有数据时以 α=0.15
-    //    吸收瞬时速度。日志 [速度] MC= 与卡片推送同源同值。
+    // ── Speed: 网络字节（排除 cache）的固定窗口指数平滑 ──
+    //    注意：progressChanged 在文件写入完成时也会触发（每秒可达数百次），
+    //    不能按每次调用衰减——否则同一窗口会被重复乘衰减，速度会掉到 KB/s。
+    //    现在只在 dt >= 0.2s 的采样点做一次衰减 + 平滑，窗口内其余调用不碰速度。
     qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
 
     // Query network bytes from the downloader (excludes cached bytes)
@@ -3582,34 +3581,35 @@ void VersionBackend::updateDownloadProgress(const QString& versionId,
     //     卡片=20.94MB/s 模组=0.02MB/s MC=20.92MB/s  2s 字节增量=65536
     // 真实速度只有 0.03MB/s，卡片却报 20.9MB/s；另一次飙到 247MB/s。
     // 速度本质是「窗口统计」，窗口太短必然是噪声：
-    // 不足 kMinSampleSec 只做衰减、不重新采样，增量留给下一个够长的窗口。
+    // 不足 kMinSampleSec 不采样、不衰减，增量留给下一个够长的窗口。
     constexpr double kTau = 1.5;          // 时间常数 1.5s：停流后平滑回落
     constexpr double kMinSampleSec = 0.2; // 采样窗口下限（本地文件 IO 也够用）
-    bool windowAdvanced = false;
-    if (st.speedLastTimeMs > 0) {
-        const double dtSec = double(nowMs - st.speedLastTimeMs) / 1000.0;
-        if (dtSec > 0) {
-            st.smoothSpeed *= std::exp(-dtSec / kTau);
-            if (dtSec >= kMinSampleSec) {
-                if (netDelta > 0) {
-                    const double instantBps = double(netDelta) / dtSec;
-                    constexpr double kAlpha = 0.15;
-                    st.smoothSpeed = kAlpha * instantBps + (1.0 - kAlpha) * st.smoothSpeed;
-                }
-                windowAdvanced = true;
-            }
-            st.speed = (st.smoothSpeed <= 1.0) ? 0 : static_cast<qint64>(st.smoothSpeed);
-        }
-    } else if (netDelta > 0) {
-        st.smoothSpeed = 0.0;   // 首个真实网络增量：先播种，不显示速度
-        windowAdvanced = true;
-    }
-    // 窗口没攒够时**不要**推进基准，否则增量被吞掉、速度永远偏低
-    if (windowAdvanced || st.speedLastTimeMs <= 0) {
+    if (st.speedLastTimeMs <= 0) {
         st.speedLastTimeMs = nowMs;
         st.networkBytesDl = netDb;
+        st.smoothSpeed = 0.0;
+        st.speed = 0;
+    } else {
+        const double dtSec = double(nowMs - st.speedLastTimeMs) / 1000.0;
+        if (dtSec >= kMinSampleSec) {
+            const double instantBps = netDelta > 0 ? double(netDelta) / dtSec : 0.0;
+            const double alpha = 1.0 - std::exp(-dtSec / kTau);
+            st.smoothSpeed += alpha * (instantBps - st.smoothSpeed);
+            st.speed = (st.smoothSpeed <= 1.0) ? 0 : static_cast<qint64>(st.smoothSpeed);
+            st.speedLastTimeMs = nowMs;
+            st.networkBytesDl = netDb;
+        }
     }
 
+    // 1s 诊断日志：UI 卡片速度与引擎日志可交叉核对（非每个 progressChanged 刷屏）
+    {
+        static qint64 s_lastSpeedLogMs = 0;
+        if (nowMs - s_lastSpeedLogMs >= 1000) {
+            s_lastSpeedLogMs = nowMs;
+            qCInfo(logVersion) << QStringLiteral("[速度] MC=%1MB/s db=%2 cache=%3")
+                .arg(st.speed / 1048576.0, 0, 'f', 1).arg(db).arg(cacheBytes);
+        }
+    }
     st.bytesDl = db;
 
     st.bytesTotal = tb;
