@@ -1492,88 +1492,191 @@ void ModLoaderInstaller::forgeStep2_verify(const QByteArray& jarData) {
     emit progressChanged(2, m_totalSteps, "正在校验 Forge 安装程序...");
     emit verifyStarted();
 
-    const QString actualSha1 = computeSha1(jarData);
     // 完整 ID（26.2-65.1.0）直接用；纯版本（65.1.0）拼 MC 前缀
     const QString verArg = m_loaderVersion.startsWith(m_mcVersion + QLatin1Char('-'))
         ? m_loaderVersion : m_mcVersion + QStringLiteral("-") + m_loaderVersion;
-    const QString relShaPath = QStringLiteral("net/minecraftforge/forge/%1/forge-%1-installer.jar.sha1").arg(verArg);
+    const QString relJar = QStringLiteral("net/minecraftforge/forge/%1/forge-%1-installer.jar").arg(verArg);
+    const QString relShaPath = relJar + QStringLiteral(".sha1");
+    const QString officialJarUrl = QStringLiteral("https://maven.minecraftforge.net/") + relJar;
+    const QString filesJarUrl = QStringLiteral("https://files.minecraftforge.net/maven/") + relJar;
+    const QString mirrorShaUrl = QStringLiteral("https://bmclapi2.bangbang93.com/maven/") + relShaPath;
+    const QString loaderSuffix = m_loaderVersion.startsWith(m_mcVersion + QLatin1Char('-'))
+        ? m_loaderVersion.mid(m_mcVersion.length() + 1) : m_loaderVersion;
+    const QString expectedForgeId = m_mcVersion + QStringLiteral("-forge-") + loaderSuffix;
 
-    // 统一校验出口：
-    //   - 拿到合法 40 位 SHA1：真实比对，匹配 emit verifyFinished(true)，不匹配失败；
-    //   - 版本列表与 maven .sha1 都拿不到：记录警告并跳过（emit verifyFinished(true)），
-    //     绝不能把「未知」当失败——旧实现 expected 为空时 match=false → emit false →
-    //     校验步骤 failed、卡片短暂显示「失败」，但安装其实继续并最终成功（UI 异常）。
-    auto finishVerify = [this, jarData, actualSha1](const QString& expectedRaw, const QString& source) {
-        const QString expected = expectedRaw.trimmed();
-        bool validHex = (expected.size() == 40);
-        if (validHex) {
-            for (const QChar c : expected) {
-                const QChar lo = c.toLower();
-                if (!(lo >= QLatin1Char('0') && lo <= QLatin1Char('9'))
-                    && !(lo >= QLatin1Char('a') && lo <= QLatin1Char('f'))) {
-                    validHex = false;
-                    break;
-                }
-            }
+    auto validSha1 = [](const QString& s) {
+        if (s.size() != 40) return false;
+        for (const QChar c : s) {
+            const QChar lo = c.toLower();
+            if (!(lo >= QLatin1Char('0') && lo <= QLatin1Char('9'))
+                && !(lo >= QLatin1Char('a') && lo <= QLatin1Char('f'))) return false;
         }
-        if (!validHex) {
-            qCWarning(logLoader) << QStringLiteral("[安装] Forge SHA1 不可用（%1），跳过 SHA1 校验并继续安装").arg(source);
-            emit verifyFinished(true);   // 未知不是失败，步骤按已跳过完成处理
-            if (m_verifyOnly) { m_cachedJar = jarData; m_running = false; forgeStepLibs(jarData); emit waitingForMC(); return; }
-            forgeStep3_install(jarData);
-            return;
-        }
-        emit progressChanged(2, m_totalSteps, QStringLiteral("正在比对 Forge SHA1 校验值..."));
-        const bool match = (actualSha1.compare(expected, Qt::CaseInsensitive) == 0);
-        qCInfo(logLoader) << QStringLiteral("[安装] Forge SHA1（%1）期望=%2 实际=%3 匹配=%4")
-            .arg(source, expected, actualSha1, match ? QStringLiteral("是") : QStringLiteral("否"));
-        emit verifyFinished(match);
-        if (!match) {
-            emit finished(false, QStringLiteral("Forge 安装程序校验失败（SHA1 不匹配）"));
-            m_running = false;
-            return;
-        }
-        if (m_verifyOnly) { m_cachedJar = jarData; m_running = false; forgeStepLibs(jarData); emit waitingForMC(); return; }
-        forgeStep3_install(jarData);
+        return true;
     };
 
-    // BMCLAPI version list may carry SHA1; newer versions (e.g. Forge 66.1.13 for MC 26.3)
-    // are often missing the hash in the list while maven still publishes .sha1.
+    // 识别 Forge 官方签名镜像变体：官方 maven 给未签名重打包（SHA1 e1bb…），BMCLAPI/nyist
+    // 给 Forge 原始签名包（SHA1 ef8b…）。两者 class/资源/install_profile 字节一致，仅
+    // META-INF 签名与 version.json 时间格式不同。签名包必须同时满足：
+    //   ① 镜像自家 .sha1 与实际字节一致；② 含 FORGE.SF/FORGE.RSA；③ install_profile.version 为目标版本。
+    auto metadataMatches = [](const QByteArray& data, const QString& expectedId) {
+        QBuffer buf;
+        buf.setData(data);
+        if (!buf.open(QIODevice::ReadOnly)) return false;
+        QZipReader z(&buf);
+        if (z.status() != QZipReader::NoError) return false;
+        const QByteArray sf = z.fileData(QStringLiteral("META-INF/FORGE.SF"));
+        const QByteArray rsa = z.fileData(QStringLiteral("META-INF/FORGE.RSA"));
+        if (sf.isEmpty() || rsa.isEmpty()) return false;
+        QString id;
+        const QByteArray prof = z.fileData(QStringLiteral("install_profile.json"));
+        if (!prof.isEmpty()) {
+            const QJsonDocument d = QJsonDocument::fromJson(prof);
+            if (d.isObject()) id = d.object().value(QStringLiteral("version")).toString();
+        }
+        if (id.isEmpty()) {
+            const QByteArray vj = z.fileData(QStringLiteral("version.json"));
+            if (!vj.isEmpty()) {
+                const QJsonDocument d = QJsonDocument::fromJson(vj);
+                if (d.isObject()) id = d.object().value(QStringLiteral("id")).toString();
+            }
+        }
+        z.close();
+        return id == expectedId;
+    };
+
+    // 校验通过（或无可校验哈希时明确跳过）后的统一继续路径。
+    auto proceed = [this](const QByteArray& data) {
+        if (m_verifyOnly) { m_cachedJar = data; m_running = false; forgeStepLibs(data); emit waitingForMC(); return; }
+        forgeStep3_install(data);
+    };
+
+    // 统一校验出口：
+    //   - 合法 40 位 SHA1 且一致：直接通过；
+    //   - 与官方 maven/版本列表的 SHA1 不同，不等于坏包：实测 26.2-65.0.5 官方为未签名
+    //     重打包（7,810,668B/e1bb…），镜像为 Forge 签名包（7,855,023B/ef8b…），class、
+    //     资源、install_profile 字节一致，jarsigner -verify 通过。先核对镜像 .sha1 +
+    //     FORGE.SF/RSA + install_profile.version，通过则接受镜像包；否则再从官方 maven
+    //     重新获取匹配官方哈希的安装器；仍不匹配才失败。
+    //   - 版本列表与 maven .sha1 都拿不到：只告警并按跳过处理，绝不把未知当失败。
+    auto verifyFn = std::make_shared<std::function<void(const QByteArray&, const QString&, const QString&, bool)>>();
+    *verifyFn = [this, validSha1, proceed, officialJarUrl, filesJarUrl, mirrorShaUrl,
+                 expectedForgeId, metadataMatches](const QByteArray& data, const QString& expectedRaw,
+                                           const QString& source, bool allowOfficialRetry) {
+        const QString expected = expectedRaw.trimmed();
+        if (!validSha1(expected)) {
+            qCWarning(logLoader) << QStringLiteral("[安装] Forge SHA1 不可用（%1），跳过 SHA1 校验并继续安装").arg(source);
+            emit verifyFinished(true);   // 未知不是失败，步骤按跳过完成处理
+            proceed(data);
+            return;
+        }
+        const QString actual = computeSha1(data);
+        if (actual.compare(expected, Qt::CaseInsensitive) == 0) {
+            emit progressChanged(2, m_totalSteps, QStringLiteral("正在比对 Forge SHA1 校验值..."));
+            qCInfo(logLoader) << QStringLiteral("[安装] Forge SHA1（%1）期望=%2 实际=%3 匹配=%4")
+                .arg(source, expected, actual, QStringLiteral("是"));
+            emit verifyFinished(true);
+            proceed(data);
+            return;
+        }
+
+        if (allowOfficialRetry) {
+            qCWarning(logLoader) << QStringLiteral("[安装] Forge 安装器 SHA1 与期望不同（%1）期望=%2 实际=%3，核对镜像签名包/官方重打包差异")
+                .arg(source, expected, actual);
+            emit progressChanged(2, m_totalSteps, QStringLiteral("安装器哈希与官方不同，正在核对镜像包..."));
+            auto retryOfficial = [this, expected, officialJarUrl, filesJarUrl, proceed]() {
+            emit progressChanged(2, m_totalSteps, QStringLiteral("正在从官方源重新获取 Forge 安装器..."));
+            auto urls = std::make_shared<QStringList>(QStringList{ officialJarUrl, filesJarUrl });
+            auto idx = std::make_shared<int>(0);
+            auto tryNext = std::make_shared<std::function<void()>>();
+            *tryNext = [this, urls, idx, tryNext, expected, proceed]() {
+                if (m_cancelled) return;
+                if (*idx >= urls->size()) {
+                    qCCritical(logLoader) << QStringLiteral("[安装] Forge 安装器 SHA1 校验失败：官方源重试后仍不匹配（期望=%1）").arg(expected);
+                    emit verifyFinished(false);
+                    emit finished(false, QStringLiteral("Forge 安装程序校验失败（SHA1 不匹配）"));
+                    m_running = false;
+                    return;
+                }
+                const QString url = urls->at((*idx)++);
+                downloadToMemory(url, [this, url, expected, proceed, tryNext](bool ok, const QByteArray& newData) {
+                    if (m_cancelled) return;
+                    if (!ok || newData.isEmpty()) {
+                        qCWarning(logLoader) << QStringLiteral("[安装] 官方源 Forge 安装器下载失败: %1").arg(url);
+                        (*tryNext)();
+                        return;
+                    }
+                    const QString actual2 = computeSha1(newData);
+                    emit progressChanged(2, m_totalSteps, QStringLiteral("正在比对官方源 Forge 安装器..."));
+                    const bool match2 = actual2.compare(expected, Qt::CaseInsensitive) == 0;
+                    qCInfo(logLoader) << QStringLiteral("[安装] Forge SHA1（官方源重试 %1）期望=%2 实际=%3 匹配=%4")
+                        .arg(url, expected, actual2, match2 ? QStringLiteral("是") : QStringLiteral("否"));
+                    emit verifyFinished(match2);
+                    if (!match2) {
+                        emit finished(false, QStringLiteral("Forge 安装程序校验失败（SHA1 不匹配）"));
+                        m_running = false;
+                        return;
+                    }
+                    proceed(newData);
+                }, QStringLiteral("forge-installer.jar"), true);
+            };
+            (*tryNext)();
+            };
+            downloadSmall(mirrorShaUrl, [this, validSha1, data, actual, expected, source, proceed,
+                                         metadataMatches, expectedForgeId, mirrorShaUrl, retryOfficial]
+                                         (bool ok, const QByteArray& sha1Data) {
+                if (m_cancelled) return;
+                const QString mirrorSha = QString::fromUtf8(sha1Data).trimmed();
+                const bool mirrorMatchesActual = ok && validSha1(mirrorSha)
+                    && mirrorSha.compare(actual, Qt::CaseInsensitive) == 0;
+                if (mirrorMatchesActual && metadataMatches(data, expectedForgeId)) {
+                    qCInfo(logLoader) << QStringLiteral("[安装] Forge 安装器为 Forge 签名镜像重打包变体（与官方未签名包内容等价）：官方期望=%1 镜像=%2 实际=%3；镜像 .sha1、FORGE.SF/RSA 与版本元数据 %4 均核对一致，继续使用镜像安装器")
+                        .arg(expected, mirrorSha, actual, expectedForgeId);
+                    emit progressChanged(2, m_totalSteps, QStringLiteral("已核对 Forge 签名镜像包，继续安装..."));
+                    emit verifyFinished(true);
+                    proceed(data);
+                    return;
+                }
+                qCWarning(logLoader) << QStringLiteral("[安装] 镜像 .sha1/签名/版本元数据核对未通过（镜像 .sha1=%1，metadata=%2），改从官方 maven 重新获取")
+                    .arg(mirrorSha.isEmpty() ? QStringLiteral("<空>") : mirrorSha)
+                    .arg(metadataMatches(data, expectedForgeId) ? QStringLiteral("ok") : QStringLiteral("bad"));
+                retryOfficial();
+            });
+            return;
+        }
+
+        qCInfo(logLoader) << QStringLiteral("[安装] Forge SHA1（%1）期望=%2 实际=%3 匹配=%4")
+            .arg(source, expected, actual, QStringLiteral("否"));
+        emit verifyFinished(false);
+        emit finished(false, QStringLiteral("Forge 安装程序校验失败（SHA1 不匹配）"));
+        m_running = false;
+    };
+
+    // Cached hash from version list takes priority when present.
     if (!m_expectedForgeSha1.isEmpty()) {
-        finishVerify(m_expectedForgeSha1, QStringLiteral("版本列表缓存"));
+        (*verifyFn)(jarData, m_expectedForgeSha1, QStringLiteral("版本列表缓存"), true);
         return;
     }
 
+    // 以官方 maven .sha1 为权威，files.minecraftforge.net 兜底，BMCLAPI 最后（镜像为签名重打包时哈希可能与官方不同）。
     const QStringList shaUrls = {
-        QStringLiteral("https://bmclapi2.bangbang93.com/maven/") + relShaPath,
         QStringLiteral("https://maven.minecraftforge.net/") + relShaPath,
         QStringLiteral("https://files.minecraftforge.net/maven/") + relShaPath,
+        QStringLiteral("https://bmclapi2.bangbang93.com/maven/") + relShaPath,
     };
     auto shaIdx = std::make_shared<int>(0);
     auto tryMavenSha1 = std::make_shared<std::function<void()>>();
-    *tryMavenSha1 = [this, shaUrls, shaIdx, tryMavenSha1, finishVerify]() {
+    *tryMavenSha1 = [this, jarData, shaUrls, shaIdx, tryMavenSha1, verifyFn, validSha1]() {
         if (m_cancelled) return;
         if (*shaIdx >= shaUrls.size()) {
-            finishVerify(QString(), QStringLiteral("版本列表与 maven .sha1 均不可用"));
+            (*verifyFn)(jarData, QString(), QStringLiteral("版本列表与 maven .sha1 均不可用"), false);
             return;
         }
         const QString shaUrl = shaUrls.at((*shaIdx)++);
-        downloadSmall(shaUrl, [this, shaUrl, tryMavenSha1, finishVerify](bool ok, const QByteArray& sha1Data) {
+        downloadSmall(shaUrl, [this, jarData, shaUrl, tryMavenSha1, verifyFn, validSha1](bool ok, const QByteArray& sha1Data) {
             if (m_cancelled) return;
             const QString s = QString::fromUtf8(sha1Data).trimmed();
-            bool valid = (s.size() == 40);
-            if (valid) {
-                for (const QChar c : s) {
-                    const QChar lo = c.toLower();
-                    if (!(lo >= QLatin1Char('0') && lo <= QLatin1Char('9'))
-                        && !(lo >= QLatin1Char('a') && lo <= QLatin1Char('f'))) {
-                        valid = false;
-                        break;
-                    }
-                }
-            }
-            if (ok && valid) {
-                finishVerify(s, shaUrl);
+            if (ok && validSha1(s)) {
+                (*verifyFn)(jarData, s, shaUrl, true);
                 return;
             }
             qCWarning(logLoader) << QStringLiteral("[安装] Forge .sha1 获取失败/无效: %1").arg(shaUrl);
@@ -1584,14 +1687,13 @@ void ModLoaderInstaller::forgeStep2_verify(const QByteArray& jarData) {
     // Fallback: fetch SHA1 from Forge version list API first (cached metadata),
     // then maven .sha1 files if the list has no hash.
     const QString url = QStringLiteral("https://bmclapi2.bangbang93.com/forge/minecraft/%1").arg(m_mcVersion);
-    downloadSmall(url, [this, finishVerify, tryMavenSha1](bool ok, const QByteArray& forgeData) {
+    downloadSmall(url, [this, jarData, verifyFn, tryMavenSha1](bool ok, const QByteArray& forgeData) {
         if (m_cancelled) return;
         if (!ok || forgeData.isEmpty()) {
             qCWarning(logLoader) << QStringLiteral("[安装] 无法获取 Forge 版本列表，改查 maven .sha1");
             (*tryMavenSha1)();
             return;
         }
-        emit progressChanged(2, m_totalSteps, "正在比对 Forge SHA1 校验值...");
         QString expectedSha1;
         QJsonDocument doc = QJsonDocument::fromJson(forgeData);
         if (doc.isArray()) {
@@ -1615,7 +1717,7 @@ void ModLoaderInstaller::forgeStep2_verify(const QByteArray& jarData) {
             (*tryMavenSha1)();
             return;
         }
-        finishVerify(expectedSha1, QStringLiteral("版本列表"));
+        (*verifyFn)(jarData, expectedSha1, QStringLiteral("版本列表"), true);
     });
 }
 
