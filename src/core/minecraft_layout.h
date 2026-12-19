@@ -35,7 +35,9 @@ enum class LauncherSource {
 
 // ── 一次探测的完整结果 ──
 struct MinecraftFolderInfo {
-    bool valid = false;                 // 是否为有效 .minecraft（有 versions/ 且含版本 json/jar）
+    // 目录是否存在且可作为游戏目录。注意：不要求已经装有版本 —— 空文件夹
+    // （新建目录、准备装游戏）同样 valid=true，见 2026-12-06 的注释。
+    bool valid = false;
     MinecraftLayout layout = MinecraftLayout::Unknown;
     LauncherSource launcher = LauncherSource::Unknown;
     QString root;                       // 规范化后的根目录（末尾无分隔符）
@@ -70,7 +72,8 @@ LauncherSource detectLauncherSource(const QString& root, const QStringList& vers
 /// 判定目录布局形态。
 MinecraftLayout detectLayout(const QString& root, const QStringList& versionIds);
 
-/// 完整探测（只读）。非 .minecraft 目录返回 valid=false 与备注。
+/// 完整探测（只读）。目录不存在返回 valid=false 与备注；
+/// 存在的空目录/尚无版本的目录也返回 valid=true（versionIds 为空）。
 MinecraftFolderInfo probeMinecraftFolder(const QString& root);
 
 // ════════════════════════════════════════════════════════════════

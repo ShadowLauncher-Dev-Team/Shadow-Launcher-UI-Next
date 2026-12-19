@@ -293,8 +293,11 @@ VersionBackend::VersionBackend(QObject* parent)
                 m_autoRepairVersionId.clear();
                 qCInfo(logVersion) << QStringLiteral("自动修复无需修复 版本=%1").arg(ver);
 
+                bool hadMerged = false;
+                for (auto it = m_mergedContexts.constBegin(); it != m_mergedContexts.constEnd(); ++it)
+                    if (it.value() && it.value()->mcVersion == ver && !it.value()->mcDownloadDone) { hadMerged = true; break; }
                 driveMergedAfterRepair(ver);   // merged：驱动继续（loader 流程）
-                emit installFinished(true);
+                if (!hadMerged) emit installFinished(true);
 
             } else if (!m_failedPathsCache.isEmpty()) {
 
@@ -334,6 +337,9 @@ VersionBackend::VersionBackend(QObject* parent)
 
             qCInfo(logVersion) << QStringLiteral("自动修复%1 版本=%2").arg(allPassed ? QStringLiteral("成功") : QStringLiteral("失败"), ver);
 
+                bool hadMerged = false;
+                for (auto it = m_mergedContexts.constBegin(); it != m_mergedContexts.constEnd(); ++it)
+                    if (it.value() && it.value()->mcVersion == ver && !it.value()->mcDownloadDone) { hadMerged = true; break; }
                 if (allPassed)
                     driveMergedAfterRepair(ver);   // merged：修复成功 → 驱动继续
                 else {
@@ -347,7 +353,7 @@ VersionBackend::VersionBackend(QObject* parent)
                         }
                     }
                 }
-            emit installFinished(allPassed);
+            if (!hadMerged) emit installFinished(allPassed);
 
         }
 
@@ -653,6 +659,7 @@ void VersionBackend::installVersion(const QString& versionId)
         qCDebug(logLaunch) << "[DOWNLOAD] rejected=" << versionId << "active=" << m_activeCount;
 
         emit downloadQueueFull(versionId);
+        failMergedContextsForMc(versionId, tr("下载队列已满（%1 个任务进行中），无法开始安装").arg(MAX_CONCURRENT));
 
         return;
 
@@ -747,6 +754,7 @@ void VersionBackend::installVersion(const QString& versionId)
 
             tr("未找到版本: %1").arg(versionId));
 
+        failMergedContextsForMc(versionId, tr("未找到版本 %1（版本列表可能尚未加载或该版本已下架）").arg(versionId));
         return;
 
     }
@@ -928,8 +936,14 @@ void VersionBackend::installVersion(const QString& versionId)
             // ── If this MC download is for a merged install, redirect to temp dir ──
             QString mcDir = m_versionMgr->gameDir();
             for (auto cIt = m_mergedContexts.constBegin(); cIt != m_mergedContexts.constEnd(); ++cIt) {
-                if (cIt.value() && cIt.value()->mcVersion == versionId) {
-                    mcDir = cIt.value()->tempDir;
+                auto* cctx = cIt.value();
+                // 只重定向给「确实在等这次 MC 下载」的合并会话。旧实现只看 mcVersion：
+                // 残留的失败会话，或 MC 已下完但加载器还在装的会话，都会把**纯原版安装**
+                // 的下载吸进 tempDir；完成后纯原版分支认领不了（ctx->mcDownloadDone 已真）
+                // 却照样发 installComplete → gameDir 下根本没有核心 jar，tempDir 随后被删。
+                if (cctx && cctx->mcVersion == versionId && !cctx->mcDownloadDone
+                    && !cctx->failed && !cctx->installFailed && !cctx->tempDir.isEmpty()) {
+                    mcDir = cctx->tempDir;
                     qDebug() << "[install] Merged MC download redirected to temp:" << mcDir;
                     break;
                 }
@@ -939,6 +953,11 @@ void VersionBackend::installVersion(const QString& versionId)
             // For merged installs (mcDir is a tempDir), set the real gameDir
             // as cache fallback so already-downloaded files are reused.
             downloader->setCacheFallbackDir(m_versionMgr->gameDir());
+            // 跨版本/跨游戏目录的共享 SHA-1 内容缓存（应用数据目录，与游戏目录解耦）。
+            // 参考 HMCL Common Cache：清空/切换游戏文件夹后，同哈希资源仍可直接复用。
+            downloader->setContentCacheDir(
+                QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
+                + QStringLiteral("/shadow/cache/mc/SHA-1"));
 
 
             // Sync download settings from parent ShadowBackend
@@ -1515,6 +1534,14 @@ void VersionBackend::installVersion(const QString& versionId)
                                             .arg(kJsonFetchMaxRounds).arg(reply->errorString()));
 
                                     cancelActiveDownload(versionId);
+                                    // 2026-12-17：此时下载器尚未创建 → cancelActiveDownload 清不到
+                                    // activeIds/activeCount/installing，旧实现留下永久的“安装中”。
+                                    if (m_activeIds.removeOne(versionId) && m_activeCount > 0)
+                                        m_activeCount--;
+                                    failMergedContextsForMc(versionId, tr("获取版本信息失败（全部源不可用）"));
+                                    setInstalling(false);
+                                    setInstallPhase(tr("空闲"));
+                                    emit installFinished(false);
 
                                 }
 
@@ -1818,9 +1845,11 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
                         }
                     }
                     const bool mcBusy = !mcVer.isEmpty() && m_downloaders.contains(mcVer);
-                    if (!mcBusy && m_mergedContexts.contains(id))
+                    auto* curCtx = m_mergedContexts.value(id, nullptr);
+                    const bool copyBusy = curCtx && curCtx->finalizeCopyRunning;
+                    if (!mcBusy && m_mergedContexts.contains(id) && !copyBusy)
                         destroyMergedContext(id);
-                    if (!m_mergedContexts.contains(id) && QDir(dir).exists()) {
+                    if (!copyBusy && !m_mergedContexts.contains(id) && QDir(dir).exists()) {
                         QDir d(dir);
                         if (d.removeRecursively() && !QDir(dir).exists()) {
                             TempTracker::forget(dir);
@@ -1900,6 +1929,11 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
                 qCInfo(logVersion) << QStringLiteral("[取消] 同步安装执行中，等待 installer finished 后统一销毁 id=%1")
                     .arg(versionId);
                 // 不动 m_mergedContexts，等 finished handler 销毁
+            } else if (ctx && ctx->finalizeCopyRunning) {
+                // 最终产物正在后台从 tempDir 拷到 gameDir：不能立刻删 tempDir/目标目录。
+                // 置取消标记让 worker 在文件间尽快退出，finalizeMergedCopyResult 负责清理。
+                qCInfo(logVersion) << QStringLiteral("[取消] 最终拷贝后台执行中，等待拷贝停止后统一销毁 id=%1").arg(versionId);
+                if (ctx->finalizeCopyCancel) ctx->finalizeCopyCancel->storeRelease(1);
             } else {
                 // MC download is already done (e.g. Forge installer running), or no
                 // MC version to download. No worker threads writing to tempDir —
@@ -2401,12 +2435,6 @@ void VersionBackend::onVersionDownloadFinished(bool success,
 
 
 
-    // ── Emit finished signal (per-download) ──
-
-    emit installFinished(success);
-
-
-
     // ── Update overall state ──
 
     // Snapshot whether this download belongs to a merged install BEFORE
@@ -2423,13 +2451,46 @@ void VersionBackend::onVersionDownloadFinished(bool success,
         .arg(finishedId).arg(m_activeCount).arg(m_downloadSessions.size());
 
     // ── Process merged sessions waiting for this MC version ──
-    for (auto it = m_mergedContexts.begin(); it != m_mergedContexts.end(); ++it) {
-        auto* ctx = it.value();
-        if (ctx->mcVersion == finishedId && !ctx->mcDownloadDone) {
+    const auto mergedKeys = m_mergedContexts.keys();
+    for (const QString& mk : mergedKeys) {
+        auto* ctx = m_mergedContexts.value(mk, nullptr);
+        if (!ctx || ctx->mcVersion != finishedId) continue;
+        if (ctx->installFailed || ctx->abandoned) {
+            // 已经失败收尾的会话：这次 MC 下载不再属于它，同时要阻止走「纯原版 installComplete」分支
+            ctx->mcDownloadDone = true;
+            isMergedInstall = true;
+            continue;
+        }
+        if (!ctx->mcDownloadDone) {
             ctx->mcDownloadDone = true;
             isMergedInstall = true;
             qDebug() << "[install] Merged: MC complete for" << ctx->installId;
-
+            // ── 确保临时目录里确实有本次下载的 MC 版本文件 ──
+            // 若同版本 MC 下载器实际写到了 gameDir（例如下载先于 merged ctx 启动/正在被
+            // 别的任务使用），tempDir/versions/<mc> 会缺失 → 加载器收尾找不到原版核心。
+            // 这里从 gameDir 补拷 jar + json（均为刚下载并校验过的文件）。
+            if (success && !ctx->tempDir.isEmpty()) {
+                const QString rel = QStringLiteral("/versions/") + finishedId + QStringLiteral("/");
+                const QString tJar = ctx->tempDir + rel + finishedId + QStringLiteral(".jar");
+                const QString gJar = m_versionMgr->gameDir() + rel + finishedId + QStringLiteral(".jar");
+                const QString gJson = m_versionMgr->gameDir() + rel + finishedId + QStringLiteral(".json");
+                if (!QFileInfo::exists(tJar) || QFileInfo(tJar).size() <= 0) {
+                    if (QFileInfo::exists(gJar) && QFileInfo(gJar).size() > 0
+                        && QFileInfo::exists(gJson)) {
+                        QDir().mkpath(QFileInfo(tJar).absolutePath());
+                        QFile::remove(tJar);
+                        if (!QFile::copy(gJar, tJar)) {
+                            qCWarning(logVersion) << QStringLiteral("[安装] 补拷原版核心 JAR 失败: %1 → %2").arg(gJar, tJar);
+                        }
+                        const QString tJson = ctx->tempDir + rel + finishedId + QStringLiteral(".json");
+                        if (!QFileInfo::exists(tJson)) QFile::copy(gJson, tJson);
+                        qCInfo(logVersion) << QStringLiteral("[安装] 已把原版核心文件补拷进合并临时目录: %1").arg(tJar);
+                    } else {
+                        qCWarning(logVersion) << QStringLiteral("[安装] 合并会话 %1 的临时目录缺少原版核心且 gameDir 也没有: %2")
+                                                     .arg(ctx->installId, gJar);
+                    }
+                }
+            }
             // Update session steps
             auto* sessionDs = dlSession(ctx->installId);
             if (sessionDs) {
@@ -2458,6 +2519,16 @@ void VersionBackend::onVersionDownloadFinished(bool success,
                 finalizeMergedFailure(ctx->installId, ctx->errorMessage);
             }
         }
+    }
+
+    // ── Emit installFinished (per-download) ──
+    // 2026-12-17：合并安装（整合包/手动装加载器）里这次「完成」只是 MC 部分下完，
+    // 加载器还在装、版本 JAR 还没生成。旧实现在此之前就 emit installFinished(true)，
+    // 整合包任务把它当整条链路完成 → 立刻写纯原版 JSON 兜底 / 报导入完成，造成
+    // 「核心 jar 没下/版本 JSON 错」。合并安装的 installFinished 只由 finishInstall
+    // （整条链路完成）或 finalizeMergedFailure（失败）发出。
+    if (!isMergedInstall) {
+        emit installFinished(success);
     }
 
     // Emit installComplete for non-merged installs ONLY.
@@ -2903,6 +2974,37 @@ void VersionBackend::updateInstalledList()
 
 
 
+void VersionBackend::failMergedContextsForMc(const QString& mcVersion, const QString& reason)
+{
+    const auto keys = m_mergedContexts.keys();
+    for (const QString& id : keys) {
+        auto* ctx = m_mergedContexts.value(id, nullptr);
+        if (!ctx || ctx->mcVersion != mcVersion) continue;
+        if (ctx->mcDownloadDone || ctx->installFailed || ctx->failed) continue;
+        qCWarning(logVersion) << QStringLiteral("[安装] MC %1 无法开始下载（%2），合并会话 %3 失败收尾")
+                                     .arg(mcVersion, reason, id);
+        ctx->failed = true;
+        ctx->errorMessage = reason;
+        finalizeMergedFailure(id, reason);
+    }
+}
+
+void VersionBackend::drainPendingLoaderInstalls(const QString& tempDir)
+{
+    if (tempDir.isEmpty()) return;
+    const auto keys = m_mergedContexts.keys();
+    for (const QString& id : keys) {
+        auto* ctx = m_mergedContexts.value(id, nullptr);
+        if (!ctx || ctx->tempDir != tempDir || !ctx->pendingLoaderProceed) continue;
+        if (ctx->installFailed || ctx->failed || ctx->abandoned) { ctx->pendingLoaderProceed = false; continue; }
+        if (!ctx->mcDownloadDone || !ctx->loaderJarReady) continue;
+        ctx->pendingLoaderProceed = false;
+        qCInfo(logVersion) << QStringLiteral("[安装] 临时目录已空闲，继续排队中的加载器安装: %1").arg(id);
+        proceedToLoaderInstall(id);
+        return;   // proceed 可能又启动一个安装占住 tempDir；后续等它收尾再唤醒下一个
+    }
+}
+
 void VersionBackend::proceedToLoaderInstall(const QString& installId) {
 
     if (!m_downloadSessions.contains(installId)) return;
@@ -2922,6 +3024,25 @@ void VersionBackend::proceedToLoaderInstall(const QString& installId) {
     // otherwise fall back to m_mlInstallers (legacy optifine path).
     auto* ml = m_mlInstallers.value(installId, nullptr);
     auto* ctx = m_mergedContexts.value(installId, nullptr);
+    // 2026-12-17：同一 mcVersion 的多个合并会话共享 tempDir/libraries/versions/<mc>。
+    // 若另一个会话的安装器正在这个 tempDir 上跑（Forge bootstrapper 写 processors/库），
+    // 同时启动第二个会互相覆盖/抢文件。这里串行化：别人在装 → 排队，等它收尾后由
+    // finishInstall / finalizeMergedFailure 里的 drainPendingLoaderInstalls 唤醒。
+    if (ctx && !ctx->tempDir.isEmpty()) {
+        for (auto cit = m_mergedContexts.constBegin(); cit != m_mergedContexts.constEnd(); ++cit) {
+            auto* other = cit.value();
+            if (!other || other == ctx) continue;
+            if (other->tempDir == ctx->tempDir && other->installer && other->installer->isRunning()
+                && !other->installFailed && !other->failed && !other->abandoned) {
+                if (!ctx->pendingLoaderProceed) {
+                    ctx->pendingLoaderProceed = true;
+                    emit logMessage(tr("另一个加载器正在使用同一临时目录，%1 安装排队等待").arg(installId));
+                }
+                return;
+            }
+        }
+    }
+    if (ctx) ctx->pendingLoaderProceed = false;
     if (ctx && ctx->installer) {
         ml = ctx->installer;
         ml->setGameDir(ctx->tempDir);
@@ -2952,7 +3073,8 @@ void VersionBackend::proceedToLoaderInstall(const QString& installId) {
         QByteArray jarData = ds->optifineJarData;
         if (jarData.isEmpty()) {
             qCWarning(logVersion) << QStringLiteral("[install] OptiFine jar 数据缺失（proceed 时），无法安装");
-            if (ds) ds->markFailed(tr("OptiFine jar 数据缺失"));
+            // 2026-12-17：旧实现只 markFailed，不置 ctx 终态 → 任务永久 busy。
+            finalizeMergedFailure(installId, tr("OptiFine jar 数据缺失"));
             return;
         }
         delegateOptifineInstall(ds->mcVersion, installId, jarData);
@@ -3057,6 +3179,11 @@ void VersionBackend::finishInstall(const QString& installName)
             updateStep(installName, ds->steps.size() - 1, QStringLiteral("completed"), 100);
     }
 
+    // 2026-12-17：整合包任务卡片的底层合并会话打标 —— 任务卡收尾后它不得再以
+    // 「独立版本卡片」身份被 doRebuildInstallCards 重建出来。
+    if (ds && ds->isMerged() && !m_modpackTargetVersion.isEmpty() && installName == m_modpackTargetVersion)
+        ds->suppressStandaloneCard = true;
+
     // Clear merged flag so the card can retire after installComplete signal
 
     if (ds->isMerged()) {
@@ -3089,8 +3216,13 @@ void VersionBackend::finishInstall(const QString& installName)
 
     emit installFinished(true);
 
+    // 同 tempDir 上排队等待的其它合并会话：在本 ctx 销毁前记下目录，销毁后唤醒。
+    QString finishedTempDir;
+    if (auto* fctx = m_mergedContexts.value(installName, nullptr)) finishedTempDir = fctx->tempDir;
+
     // Clean up merged context (temp dir + children) if this was a merged install
     destroyMergedContext(installName);
+    if (!finishedTempDir.isEmpty()) drainPendingLoaderInstalls(finishedTempDir);
 
     // Defer hiding install card so installComplete signal reaches QML first
 
@@ -3169,13 +3301,28 @@ void VersionBackend::finalizeMergedFailure(const QString& installId, const QStri
     auto* ds = dlSession(installId);
     auto* ctx = mergedContext(installId);
     // 先置 installFailed：markFailed → updateCardFromSession 的 failed patch 才能读到 canRetry=true
-    if (ctx) ctx->installFailed = true;
+    if (ctx) { ctx->installFailed = true; ctx->pendingLoaderProceed = false; }
     if (ds) ds->markFailed(errMsg.isEmpty() ? tr("模组加载器安装失败") : errMsg);
     // 本 ctx 计入何 hasActiveMergedContexts 判定为 false → isInstalling 变 false → 解除卡死
     setInstalling(false);
     startNextFromQueue();
     emit installFinished(false);
     updateCardFromSession(installId);   // 卡片 failed/canRetry 落地
+    // ── 2026-12-17：失败上下文不再无限滞留 ──
+    // 保留 15 分钟供「重试加载器」复用已下载的 MC/主文件；超时仍未被重试就销毁 ctx 并
+    // 清理 tempDir（旧实现只 markFailed，tempDir 一直占盘）。
+    if (ctx && !ctx->tempDir.isEmpty()) {
+        const QString dir = ctx->tempDir;
+        QTimer::singleShot(15 * 60 * 1000, this, [this, installId, dir]() {
+            auto* cur = m_mergedContexts.value(installId, nullptr);
+            if (cur && cur->tempDir == dir && cur->installFailed) {
+                qCInfo(logVersion) << QStringLiteral("[追踪] 失败上下文超时未重试，清理合并临时目录: %1").arg(dir);
+                destroyMergedContext(installId);
+            }
+        });
+        // 若还有共享同一 tempDir 的排队会话，继续驱动它们（失败方不再占用）
+        drainPendingLoaderInstalls(dir);
+    }
 }
 
 void VersionBackend::resetLoaderStepsForRetry(const QString& installId)
@@ -3423,11 +3570,10 @@ void VersionBackend::updateDownloadProgress(const QString& versionId,
 
     st.total = tf;
 
-    // ── Speed: 单一数据源——网络字节（排除 cache）EMA，带时间常数衰减 ──
-    //    updateDownloadProgress 由引擎 speedTick 每 100ms 持续驱动（停流也触发），
-    //    每次调用先做指数衰减：无数据时数值平滑回落归零（τ≈1.5s，替代旧的
-    //    "30s 无数据才跳零"——后者导致界面速度悬浮不落）。有数据时以 α=0.15
-    //    吸收瞬时速度。日志 [速度] MC= 与卡片推送同源同值。
+    // ── Speed: 网络字节（排除 cache）的固定窗口指数平滑 ──
+    //    注意：progressChanged 在文件写入完成时也会触发（每秒可达数百次），
+    //    不能按每次调用衰减——否则同一窗口会被重复乘衰减，速度会掉到 KB/s。
+    //    现在只在 dt >= 0.2s 的采样点做一次衰减 + 平滑，窗口内其余调用不碰速度。
     qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
 
     // Query network bytes from the downloader (excludes cached bytes)
@@ -3442,34 +3588,35 @@ void VersionBackend::updateDownloadProgress(const QString& versionId,
     //     卡片=20.94MB/s 模组=0.02MB/s MC=20.92MB/s  2s 字节增量=65536
     // 真实速度只有 0.03MB/s，卡片却报 20.9MB/s；另一次飙到 247MB/s。
     // 速度本质是「窗口统计」，窗口太短必然是噪声：
-    // 不足 kMinSampleSec 只做衰减、不重新采样，增量留给下一个够长的窗口。
+    // 不足 kMinSampleSec 不采样、不衰减，增量留给下一个够长的窗口。
     constexpr double kTau = 1.5;          // 时间常数 1.5s：停流后平滑回落
     constexpr double kMinSampleSec = 0.2; // 采样窗口下限（本地文件 IO 也够用）
-    bool windowAdvanced = false;
-    if (st.speedLastTimeMs > 0) {
-        const double dtSec = double(nowMs - st.speedLastTimeMs) / 1000.0;
-        if (dtSec > 0) {
-            st.smoothSpeed *= std::exp(-dtSec / kTau);
-            if (dtSec >= kMinSampleSec) {
-                if (netDelta > 0) {
-                    const double instantBps = double(netDelta) / dtSec;
-                    constexpr double kAlpha = 0.15;
-                    st.smoothSpeed = kAlpha * instantBps + (1.0 - kAlpha) * st.smoothSpeed;
-                }
-                windowAdvanced = true;
-            }
-            st.speed = (st.smoothSpeed <= 1.0) ? 0 : static_cast<qint64>(st.smoothSpeed);
-        }
-    } else if (netDelta > 0) {
-        st.smoothSpeed = 0.0;   // 首个真实网络增量：先播种，不显示速度
-        windowAdvanced = true;
-    }
-    // 窗口没攒够时**不要**推进基准，否则增量被吞掉、速度永远偏低
-    if (windowAdvanced || st.speedLastTimeMs <= 0) {
+    if (st.speedLastTimeMs <= 0) {
         st.speedLastTimeMs = nowMs;
         st.networkBytesDl = netDb;
+        st.smoothSpeed = 0.0;
+        st.speed = 0;
+    } else {
+        const double dtSec = double(nowMs - st.speedLastTimeMs) / 1000.0;
+        if (dtSec >= kMinSampleSec) {
+            const double instantBps = netDelta > 0 ? double(netDelta) / dtSec : 0.0;
+            const double alpha = 1.0 - std::exp(-dtSec / kTau);
+            st.smoothSpeed += alpha * (instantBps - st.smoothSpeed);
+            st.speed = (st.smoothSpeed <= 1.0) ? 0 : static_cast<qint64>(st.smoothSpeed);
+            st.speedLastTimeMs = nowMs;
+            st.networkBytesDl = netDb;
+        }
     }
 
+    // 1s 诊断日志：UI 卡片速度与引擎日志可交叉核对（非每个 progressChanged 刷屏）
+    {
+        static qint64 s_lastSpeedLogMs = 0;
+        if (nowMs - s_lastSpeedLogMs >= 1000) {
+            s_lastSpeedLogMs = nowMs;
+            qCInfo(logVersion) << QStringLiteral("[速度] MC=%1MB/s db=%2 cache=%3")
+                .arg(st.speed / 1048576.0, 0, 'f', 1).arg(db).arg(cacheBytes);
+        }
+    }
     st.bytesDl = db;
 
     st.bytesTotal = tb;
@@ -6106,6 +6253,19 @@ if (!loaderDlUrl.isEmpty()) {
             // 显式标志驱动：开始 active，完成/失败回调复位。
             if (auto* ds = dlSession(installName))
                 ds->loaderDownloadActive = true;
+            // 看门狗必须先于 downloadWithReply 创建，完成回调里立刻停掉它：
+            // downloadWithReply 完成后会自动 deleteLater 句柄，若看门狗还活着，
+            // 下一个 tick 再解引用 h 就是 UAF（实测整合包完成后 60s 卡死）。
+            auto* loaderWatchdog = new QTimer(this);
+            loaderWatchdog->setInterval(10000);
+            auto wdStopped = QSharedPointer<bool>::create(false);
+            auto stopWatchdog = [loaderWatchdog, wdStopped]() {
+                if (*wdStopped) return;
+                *wdStopped = true;
+                loaderWatchdog->stop();
+                loaderWatchdog->deleteLater();
+            };
+            auto downloadFinishedSync = QSharedPointer<bool>::create(false);
             HttpClient::DownloadHandle* h = HttpClient::instance().downloadWithReply(url, tmpPath,
                 [this, installName, loaderDlStepIdx, speedState](qint64 recv, qint64 total) {
                     // ── 2026-08-14 修复：进度真实反映下载状态，不提前到 100% ──
@@ -6152,7 +6312,9 @@ if (!loaderDlUrl.isEmpty()) {
                         if (instant > 0) ds->mlSpeed = instant;   // 窗口间保持旧值，不写 0
                     }
                 },
-                [this, installName, tmpPath, ctx, onData, onFail](bool ok, const QString& err) {
+                [this, installName, tmpPath, ctx, onData, onFail, stopWatchdog, downloadFinishedSync](bool ok, const QString& err) {
+                    *downloadFinishedSync = true;
+                    stopWatchdog();
                     if (ctx) ctx->loaderDlHandle = nullptr;
                     if (auto* ds = dlSession(installName))
                         ds->loaderDownloadActive = false;   // 2026-08-15 复位
@@ -6170,6 +6332,10 @@ if (!loaderDlUrl.isEmpty()) {
                     onData(data);
                 });
             if (ctx) ctx->loaderDlHandle = h;   // 供取消时 abort
+            if (*downloadFinishedSync) {
+                if (ctx) ctx->loaderDlHandle = nullptr;   // 同步完成时 h 已不再可引用
+                return;
+            }
 
             // ── 安装器下载看门狗（2026-11-05 实测卡死修复）──
             // 实测：真实整合包的 Forge 安装器在 8% 后 7 分钟零进展、无 done 回调、
@@ -6178,14 +6344,13 @@ if (!loaderDlUrl.isEmpty()) {
             // 连续 6 次（60s）不变 → abort，交给既有 done(false) 链路换源/失败；
             // 总时长 600s 再兜底 abort 一次（避免无限等待）。
             {
-                auto* wd = new QTimer(this);
-                wd->setInterval(10000);
+                QPointer<HttpClient::DownloadHandle> hGuard(h);
                 auto lastBytes = std::make_shared<qint64>(-1);
                 auto idle = std::make_shared<int>(0);
                 auto ticks = std::make_shared<int>(0);
-                connect(wd, &QTimer::timeout, this,
-                        [this, wd, h, installName, lastBytes, idle, ticks]() {
-                    if (!h || !h->isActive()) { wd->stop(); wd->deleteLater(); return; }
+                connect(loaderWatchdog, &QTimer::timeout, this,
+                        [this, hGuard, installName, lastBytes, idle, ticks, stopWatchdog]() {
+                    if (hGuard.isNull() || !hGuard->isActive()) { stopWatchdog(); return; }
                     ++(*ticks);
                     qint64 cur = 0;
                     if (auto* ds = dlSession(installName)) cur = ds->mlBytesDl;
@@ -6194,16 +6359,15 @@ if (!loaderDlUrl.isEmpty()) {
                             qCWarning(logVersion)
                                 << QStringLiteral("[追踪] 安装器下载无进展 %1s，abort 并换源: %2")
                                        .arg(*idle * 10).arg(installName);
-                            h->abort();
-                            wd->stop();
-                            wd->deleteLater();
+                            if (!hGuard.isNull()) hGuard->abort();
+                            stopWatchdog();
                         }
                     } else {
                         *lastBytes = cur;
                         *idle = 0;
                     }
                 });
-                wd->start();
+                loaderWatchdog->start();
             }
         };
 
@@ -6509,8 +6673,9 @@ void VersionBackend::startOptifineJarParallel(const QString& installName, const 
                             ds->loaderDownloadActive = false;   // 2026-08-15
                         emit logMessage(tr("OptiFine 下载失败（BMCLAPI 和官方源均失败）"));
                         updateStep(installName, 3, QStringLiteral("failed"), 0);
-                        if (auto* ds = dlSession(installName)) ds->markFailed(tr("OptiFine 下载失败"));
-                        setInstalling(false);
+                        // 2026-12-17：必须走统一失败收尾（置 ctx->installFailed、发 installFinished(false)），
+                        // 只 markFailed + setInstalling(false) 会让等待 MC 的会话永远不结束。
+                        finalizeMergedFailure(installName, tr("OptiFine 下载失败（BMCLAPI 和官方源均失败）"));
                     }
                     return;
                 }
@@ -6527,8 +6692,7 @@ void VersionBackend::startOptifineJarParallel(const QString& installName, const 
                             ds->loaderDownloadActive = false;   // 2026-08-15
                         emit logMessage(tr("OptiFine 下载失败（所有源返回无效数据）"));
                         updateStep(installName, 3, QStringLiteral("failed"), 0);
-                        if (auto* ds = dlSession(installName)) ds->markFailed(tr("OptiFine 下载失败"));
-                        setInstalling(false);
+                        finalizeMergedFailure(installName, tr("OptiFine 下载失败（所有源返回无效数据）"));
                     }
                     return;
                 }
@@ -7088,6 +7252,8 @@ void VersionBackend::updateCardFromSession(const QString& installId, const QStri
 
     // 整合包运行期间：MC/加载器会话不生成独立卡片（进度并入任务卡片子步骤）
     if (isModpackSessionSuppressed(installId)) return;
+    // 整合包任务已收尾：底层合并会话永不再生成独立卡片（防卡片复活）
+    if (ds->suppressStandaloneCard) return;
 
     // ── Shared: build step list from pipeline (real-time status/percentage) ──
     // Pipeline 是实时数据源 (所有 setPercentage/setActive 都写入 pipeline)
@@ -8595,6 +8761,7 @@ auto* ds = dlSession(it.key());
 
         // 整合包运行期间：MC/加载器会话并入任务卡片子步骤，不生成独立卡片（杜绝双卡）
         if (isModpackSessionSuppressed(sid)) continue;
+        if (auto* sds = dlSession(sid); sds && sds->suppressStandaloneCard) continue;
 
         auto* ds = dlSession(sid);
 
@@ -8763,6 +8930,7 @@ auto* ds = dlSession(it.key());
         auto* ds = dlSession(sid);
 
         if (!ds) continue;
+        if (ds->suppressStandaloneCard) { seen.insert(sid); continue; }   // 整合包任务底层会话：不复活独立卡片
 
         // Skip merged sessions (already built by Section 1)
 
@@ -9102,14 +9270,51 @@ void VersionBackend::dismissCard(const QString& installId)
         return;
     }
 
-    // ── 整合包任务卡片：关闭即移除卡片并清注册（卡片已结束，无会话可清）──
+    // ── 整合包任务卡片：关闭即移除卡片并清注册 ──
     // 若任务仍注册（进行中/待重试加载器）：先触发任务取消（放弃=回滚清理），再移除卡片
     if (m_taskCards.contains(installId)) {
-        if (installId == m_modpackCardId && m_modpackCancelHandler) {
-            qCInfo(logVersion) << QStringLiteral("[卡片] 关闭待处理的整合包任务，触发取消 card=%1").arg(installId);
+        const bool isModpackCard = (installId == m_modpackCardId);
+        const QString modTarget = m_modpackTargetVersion;
+        const QString modMc = m_modpackMcVersion;
+        const bool terminal = !m_taskCards.value(installId).value(QStringLiteral("canCancel"), true).toBool();
+        if (isModpackCard && m_modpackCancelHandler) {
+            qCInfo(logVersion) << QStringLiteral("[卡片] 关闭整合包任务卡片，触发取消/清理 card=%1").arg(installId);
             m_modpackCancelHandler();
         }
         removeTaskCard(installId);
+        if (isModpackCard) {
+            // 2026-12-17：任务卡消失后，它底下的合并会话/原版会话也一并清理。
+            // 旧实现只 removeTaskCard，底层会话留在 m_downloadSessions 里；下次开始新的下载时
+            // setInstallPhase 发现卡片列表为空 → rebuildInstallCards() → 把这个已完成的
+            // 会话当成独立版本卡片重建出来 → 已消失的整合包卡片「复活」并再显示一次安装完成。
+            QPointer<VersionBackend> self(this);
+            auto purge = std::make_shared<std::function<void()>>();
+            *purge = [self, modTarget, modMc, purge]() {
+                if (!self) return;
+                for (const QString& sid : { modTarget, modMc }) {
+                    if (sid.isEmpty()) continue;
+                    auto* sds = self->dlSession(sid);
+                    if (!sds) continue;
+                    if (sds->isMerged() || self->m_activeIds.contains(sid)) {
+                        // 取消仍在异步收尾：稍后再试
+                        QTimer::singleShot(1000, self.data(), [purge]() { (*purge)(); });
+                        continue;
+                    }
+                    self->m_downloadSessions.remove(sid);
+                    sds->deleteLater();
+                    self->m_dlStates.remove(sid);
+                    self->m_pendingImports.remove(sid);
+                    if (self->m_installCardsModel) {
+                        const int row = self->m_installCardsModel->findRowByIid(sid);
+                        if (row >= 0) self->m_installCardsModel->removeRow(row);
+                    }
+                    self->destroyMergedContext(sid);
+                    qCInfo(logVersion) << QStringLiteral("[卡片] 已清理整合包任务底层会话: %1").arg(sid);
+                }
+            };
+            if (terminal) (*purge)();
+            else QTimer::singleShot(3000, this, [purge]() { (*purge)(); });
+        }
         return;
     }
 
@@ -9384,16 +9589,37 @@ void VersionBackend::startUserDataImport(const QString& installId)
 
 // ── Helper: recursive copy skipping existing files ──
 // 每个文件复制后校验目标大小与源一致；不一致则删除目标残缺文件并返回 false（调用方应终止安装）。
-static bool copyRecursiveMissing(const QString& srcDir, const QString& dstDir)
+static bool copyRecursiveMissing(const QString& srcDir, const QString& dstDir, QAtomicInt* cancel = nullptr)
 {
     QDirIterator it(srcDir, QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot, QDirIterator::Subdirectories);
     QDir sDir(srcDir);
     while (it.hasNext()) {
+        if (cancel && cancel->loadAcquire()) return false;
         it.next();
         const QString relPath = sDir.relativeFilePath(it.filePath());
         const QString dstPath = dstDir + QStringLiteral("/") + relPath;
         if (it.fileInfo().isDir()) {
             QDir().mkpath(dstPath);
+        } else if (QFileInfo::exists(dstPath) && !it.fileInfo().isDir()) {
+            // 目标已存在：大小一致视为已就绪；大小不一致说明是上次中断留下的
+            // 空/半截产物（例如 0 字节核心 jar）→ 删掉用本次已验证的源文件覆盖。
+            const qint64 srcSize = it.fileInfo().size();
+            const qint64 dstSize = QFileInfo(dstPath).size();
+            if (srcSize == dstSize) continue;
+            qCWarning(logVersion) << QStringLiteral("[安装] 目标已存在但大小不符，替换: %1 (源 %2 B / 现有 %3 B)")
+                .arg(dstPath).arg(srcSize).arg(dstSize);
+            if (!QFile::remove(dstPath)) continue;
+            QDir().mkpath(QFileInfo(dstPath).absolutePath());
+            if (!QFile::copy(it.filePath(), dstPath)) {
+                qCWarning(logVersion) << QStringLiteral("[安装] 文件覆盖失败: %1").arg(it.filePath());
+                return false;
+            }
+            if (QFileInfo(dstPath).size() != srcSize) {
+                qCCritical(logVersion) << QStringLiteral("[安装] 文件复制校验失败: %1 源 %2 字节 ≠ 目标 %3 字节，删除残缺文件")
+                    .arg(dstPath).arg(srcSize).arg(QFileInfo(dstPath).size());
+                QFile::remove(dstPath);
+                return false;
+            }
         } else if (!QFileInfo::exists(dstPath)) {
             QDir().mkpath(QFileInfo(dstPath).absolutePath());
             const qint64 srcSize = it.fileInfo().size();
@@ -9418,6 +9644,92 @@ static bool copyRecursiveMissing(const QString& srcDir, const QString& dstDir)
 
 
 
+// 后台最终拷贝完成后的主线程收尾：断言产物 → 成功 finishInstall / 失败清理 / 取消收尾。
+void VersionBackend::finalizeMergedCopyResult(const QString& installId, const QString& tempDir,
+                                              bool copyOk, bool cancelled)
+{
+    Q_UNUSED(tempDir);
+    auto* ctx = m_mergedContexts.value(installId, nullptr);
+    if (ctx) {
+        ctx->finalizeCopyRunning = false;
+        ctx->finalizeCopyCancel.reset();
+    }
+    const bool aborted = cancelled || !ctx || ctx->failed || ctx->abandoned;
+    auto* ds = dlSession(installId);
+    if (aborted) {
+        qCInfo(logVersion) << QStringLiteral("[取消] 最终拷贝后台任务已中止: id=%1 (%2)").arg(installId)
+                                  .arg(cancelled ? QStringLiteral("copy cancelled") : QStringLiteral("context gone/failed"));
+        destroyMergedContext(installId);
+        if (!m_gameDir.isEmpty())
+            cleanupCanceledVersion(installId, m_gameDir);
+        return;
+    }
+
+    const QString dstVer = m_gameDir + QStringLiteral("/versions/") + installId;
+    // ── 产物断言（2026-12-17）：成功前必须确认核心 JAR 与版本 JSON 都在 ──
+    // 加载器安装器各路径旧实现会在「没找到原版核心 / 复制失败」时只打 warning
+    // 仍 emit finished(true)。这里做最后一道闸：缺任一关键产物 → 走失败分支，
+    // 绝不允许「安装完成」后启动才报「核心 Jar 未找到」。
+    if (copyOk && QDir(dstVer).exists()) {
+        const QFileInfo jarFi(dstVer + QStringLiteral("/") + installId + QStringLiteral(".jar"));
+        const QFileInfo jsonFi(dstVer + QStringLiteral("/") + installId + QStringLiteral(".json"));
+        if (!jarFi.exists() || !jarFi.isFile() || jarFi.size() <= 0
+            || !jsonFi.exists() || !jsonFi.isFile() || jsonFi.size() <= 0) {
+            copyOk = false;
+            qCCritical(logVersion) << QStringLiteral("[安装] 安装产物不完整: jar=%1(%2B) json=%3(%4B)")
+                .arg(jarFi.exists() ? 1 : 0).arg(jarFi.size())
+                .arg(jsonFi.exists() ? 1 : 0).arg(jsonFi.size());
+        }
+    }
+    if (!copyOk) {
+        // 残缺拷贝：删除目标版本文件夹并抛出安装失败
+        emit logMessage(tr("[失败] 安装文件拷贝校验失败，已清理残缺产物"));
+        if (ds) {
+            for (int i = 0; i < ds->steps.size(); i++)
+                updateStep(installId, i, QStringLiteral("failed"), 0);
+            ds->markFailed(tr("安装文件拷贝校验失败（文件不完整）"));
+        }
+        if (!m_gameDir.isEmpty())
+            cleanupCanceledVersion(installId, m_gameDir);
+        destroyMergedContext(installId);
+        setInstalling(false);
+        startNextFromQueue();
+        emit installFinished(false);
+        return;
+    }
+
+    // 拷贝真正完成后才把步骤标 completed / 进度置 1.0，避免后台拷贝期间 QML 误报完成。
+    if (ds) {
+        for (int i = 0; i < ds->steps.size(); i++)
+            updateStep(installId, i, QStringLiteral("completed"), 100);
+        ds->m_rawTotalProgress = 1.0;
+        ds->smoothProgress = 1.0;
+    }
+
+    // ── 清理原版 MC 版本文件夹 —— 已删除（P0 数据丢失，2026-11-25）──
+    // 成功路径不允许删除任何用户已存在的目录（见 cleanupCanceledVersion 的"本次新建"守卫）。
+    if (ds && !ds->mcVersion.isEmpty())
+        refreshInstalled();   // 列表对账，但不删任何目录
+
+    emit logMessage(tr("安装完成"));
+    setInstallPhase(tr("完成"));
+    refreshInstalled();
+    refreshInstalled();
+    // ── Fabric API 未下载完：标记封装完成但暂不收尾，等 API 完成后统一 finishInstall ──
+    if (ds && ds->fabricApiPending) {
+        auto* ctx2 = m_mergedContexts.value(installId, nullptr);
+        if (ctx2) ctx2->bootstrapperDone = true;
+        qCInfo(logVersion) << QStringLiteral("[TRACE-f] 封装+copy 完成 ctx2=%1 等待 Fabric API 后收尾")
+            .arg(ctx2 ? QStringLiteral("yes") : QStringLiteral("NULL"));
+        // 等 API：不 finishInstall、不复位安装状态、不发 installFinished（避免 QML 提前收尾）
+        return;
+    }
+    finishInstall(installId);
+    setInstalling(false);
+    startNextFromQueue();
+    emit installFinished(true);
+}
+
 // ── MergedInstallContext lifecycle ──
 
 MergedInstallContext* VersionBackend::createMergedContext(const QString& installId,
@@ -9437,7 +9749,8 @@ MergedInstallContext* VersionBackend::createMergedContext(const QString& install
     QString uuid = QUuid::createUuid().toString(QUuid::WithoutBraces);
     ctx->tempDir = QDir::tempPath() + QStringLiteral("/shadow-merged-") + uuid;
     for (auto cIt = m_mergedContexts.constBegin(); cIt != m_mergedContexts.constEnd(); ++cIt) {
-        if (cIt.value() && cIt.value()->mcVersion == mcVersion && !cIt.value()->tempDir.isEmpty()) {
+        if (cIt.value() && cIt.value()->mcVersion == mcVersion && !cIt.value()->tempDir.isEmpty()
+            && !cIt.value()->installFailed && !cIt.value()->failed) {
             ctx->tempDir = cIt.value()->tempDir;
             qDebug() << "[install] Shared temp dir" << ctx->tempDir << "for MC" << mcVersion;
             break;
@@ -9479,144 +9792,112 @@ MergedInstallContext* VersionBackend::createMergedContext(const QString& install
                 return;
             }
             if (success) {
-                if (ds) {
-                    for (int i = 0; i < ds->steps.size(); i++)
-                        updateStep(installId, i, QStringLiteral("completed"), 100);
-                    ds->m_rawTotalProgress = 1.0;
-                    ds->smoothProgress = 1.0;
-                }
-
-                // ── Copy installer output from temp dir to real game dir ──
-                // 1. Copy version folder (installName JSON + JAR)
+                // 最终产物从临时目录拷贝到真实游戏目录（版本文件夹 + libraries + assets，
+                // 5000+ 文件/几百 MB）。旧实现在主线程同步 copyRecursiveMissing，校验刚结束
+                // 就冻结 UI 约 1~1.7s；现在整段放后台线程，主线程只接收结果做收尾。
+                // 步骤完成态/进度 1.0 也等拷贝完成后再置，避免 QML 在拷贝期间误报完成。
                 const QString srcVer = tempDir + QStringLiteral("/versions/") + installId;
                 const QString dstVer = m_gameDir + QStringLiteral("/versions/") + installId;
-                bool copyOk = true;
-                // 记录"这个目录是本次安装新建的"：cleanupCanceledVersion 只肯删这类目录
-                // （用户已有的版本目录一律不动，见该函数开头的四个守卫）。
                 const bool dstVerExisted = QDir(dstVer).exists();
                 if (!dstVerExisted)
                     m_installCreatedDirs.insert(QDir::cleanPath(dstVer));
                 qCInfo(logVersion) << QStringLiteral("[TRACE-f] copy: srcVer=%1 exists=%2 dstVer=%3")
                     .arg(srcVer).arg(QDir(srcVer).exists() ? 1 : 0).arg(dstVer);
-                if (QDir(srcVer).exists()) {
-                    QDir().mkpath(dstVer);
-                    if (!copyRecursiveMissing(srcVer, dstVer)) {
-                        copyOk = false;
-                        qCWarning(logVersion) << QStringLiteral("[安装] 版本文件夹拷贝校验失败: %1").arg(srcVer);
-                    } else {
-                        qDebug() << "[install] Copied version folder:" << srcVer << "->" << dstVer;
-                        qCInfo(logVersion) << QStringLiteral("[TRACE-f] copy done, dstVer files: %1")
-                            .arg(QDir(dstVer).entryList(QDir::Files).join(QLatin1Char(',')));
-                    }
-                } else {
-                    // ── OptiFine（QProcess 安装器模式）：安装器自己决定产物文件夹名，
-                    //    它不等于用户填的安装名（如 1.21.4-OptiFine_HD_U_J3）。
-                    //    旧实现把产物按"安装器文件夹名"复制，用户填的 installName 只剩一个
-                    //    .isolated 空壳目录 —— 列表里点得动、点进去什么也没有（P1 实测）。
-                    //    新实现：产物落进 dstVer(=installName)，再把里面的 <producer>.json/.jar
-                    //    改名成 <installName>.* 并改写 JSON 的 id 字段。
-                    const QString mcVerForScan = ds ? ds->mcVersion : QString();
-                    QDir tvDir(tempDir + QStringLiteral("/versions"));
-                    const QStringList extraDirs = tvDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-                    QString producerDir;
-                    for (const QString& d : extraDirs) {
-                        if (d == mcVerForScan || d == installId) continue;
-                        const QString cand = tempDir + QStringLiteral("/versions/") + d;
-                        if (QFileInfo::exists(cand + QStringLiteral("/") + d + QStringLiteral(".json"))) {
-                            producerDir = d;
-                            break;
-                        }
-                    }
-                    if (producerDir.isEmpty()) {
-                        // 找不到可识别的产物：既不留空壳目录，也不能报"安装成功"（产物根本不存在）
-                        m_installCreatedDirs.remove(QDir::cleanPath(dstVer));
-                        if (!dstVerExisted) QDir(dstVer).removeRecursively();
-                        copyOk = false;
-                        qCWarning(logVersion) << QStringLiteral("[TRACE-f] srcVer 不存在且安装器无产物，版本文件夹拷贝失败: %1").arg(srcVer);
-                    } else {
+                const QString gameDir = m_gameDir;
+                const QString mcVerForScan = ds ? ds->mcVersion : QString();
+                auto copyToken = std::make_shared<QAtomicInt>(0);
+                if (auto* cctx = m_mergedContexts.value(installId, nullptr)) {
+                    cctx->finalizeCopyRunning = true;
+                    cctx->finalizeCopyCancel = copyToken;
+                }
+                QPointer<VersionBackend> self(this);
+                QThreadPool::globalInstance()->start(
+                    [installId, tempDir, srcVer, dstVer, gameDir, mcVerForScan, dstVerExisted, copyToken, self]() {
+                    bool copyOk = copyToken->loadAcquire() == 0;
+                    if (copyOk && QDir(srcVer).exists()) {
                         QDir().mkpath(dstVer);
-                        const QString producerPath = tempDir + QStringLiteral("/versions/") + producerDir;
-                        if (!copyRecursiveMissing(producerPath, dstVer)) {
+                        if (!copyRecursiveMissing(srcVer, dstVer, copyToken.get())) {
                             copyOk = false;
-                            qCWarning(logVersion) << QStringLiteral("[安装] OptiFine 版本文件夹拷贝校验失败: %1").arg(producerPath);
-                        } else if (!rewireVersionDirToId(dstVer, producerDir, installId)) {
-                            copyOk = false;
-                            qCWarning(logVersion) << QStringLiteral("[安装] OptiFine 产物改名失败(期望 %1): %2")
-                                .arg(installId, producerDir);
+                            if (!copyToken->loadAcquire())
+                                qCWarning(logVersion) << QStringLiteral("[安装] 版本文件夹拷贝校验失败: %1").arg(srcVer);
                         } else {
-                            qCInfo(logVersion) << QStringLiteral("[安装] OptiFine 产物已落到用户安装名: %1 (安装器原名 %2)")
-                                .arg(installId, producerDir);
+                            qCInfo(logVersion) << QStringLiteral("[TRACE-f] copy done, dstVer files: %1")
+                                .arg(QDir(dstVer).entryList(QDir::Files).join(QLatin1Char(',')));
+                        }
+                    } else if (copyOk) {
+                        // ── OptiFine（QProcess 安装器模式）：安装器自己决定产物文件夹名，
+                        //    它不等于用户填的安装名（如 1.21.4-OptiFine_HD_U_J3）。
+                        //    新实现：产物落进 dstVer(=installName)，再把里面的 <producer>.json/.jar
+                        //    改名成 <installName>.* 并改写 JSON 的 id 字段。
+                        QDir tvDir(tempDir + QStringLiteral("/versions"));
+                        const QStringList extraDirs = tvDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+                        QString producerDir;
+                        for (const QString& d : extraDirs) {
+                            if (d == mcVerForScan || d == installId) continue;
+                            const QString cand = tempDir + QStringLiteral("/versions/") + d;
+                            if (QFileInfo::exists(cand + QStringLiteral("/") + d + QStringLiteral(".json"))) {
+                                producerDir = d;
+                                break;
+                            }
+                        }
+                        if (producerDir.isEmpty()) {
+                            if (!dstVerExisted) QDir(dstVer).removeRecursively();
+                            copyOk = false;
+                            qCWarning(logVersion) << QStringLiteral("[TRACE-f] srcVer 不存在且安装器无产物，版本文件夹拷贝失败: %1").arg(srcVer);
+                        } else {
+                            QDir().mkpath(dstVer);
+                            const QString producerPath = tempDir + QStringLiteral("/versions/") + producerDir;
+                            if (!copyRecursiveMissing(producerPath, dstVer, copyToken.get())) {
+                                copyOk = false;
+                                if (!copyToken->loadAcquire())
+                                    qCWarning(logVersion) << QStringLiteral("[安装] OptiFine 版本文件夹拷贝校验失败: %1").arg(producerPath);
+                            } else if (!rewireVersionDirToId(dstVer, producerDir, installId)) {
+                                copyOk = false;
+                                qCWarning(logVersion) << QStringLiteral("[安装] OptiFine 产物改名失败(期望 %1): %2")
+                                    .arg(installId, producerDir);
+                            } else {
+                                qCInfo(logVersion) << QStringLiteral("[安装] OptiFine 产物已落到用户安装名: %1 (安装器原名 %2)")
+                                    .arg(installId, producerDir);
+                            }
                         }
                     }
-                }
 
-                // 2. Copy libraries (skip existing)
-                const QString srcLib = tempDir + QStringLiteral("/libraries");
-                const QString dstLib = m_gameDir + QStringLiteral("/libraries");
-                if (copyOk && QDir(srcLib).exists()) {
-                    QDir().mkpath(dstLib);
-                    if (!copyRecursiveMissing(srcLib, dstLib)) {
-                        copyOk = false;
-                        qCWarning(logVersion) << QStringLiteral("[安装] 库文件拷贝校验失败: %1").arg(srcLib);
-                    } else {
-                        qDebug() << "[install] Copied libraries (missing only):" << srcLib;
+                    // 2. Copy libraries (skip existing)
+                    const QString srcLib = tempDir + QStringLiteral("/libraries");
+                    const QString dstLib = gameDir + QStringLiteral("/libraries");
+                    if (copyOk && QDir(srcLib).exists()) {
+                        QDir().mkpath(dstLib);
+                        if (!copyRecursiveMissing(srcLib, dstLib, copyToken.get())) {
+                            copyOk = false;
+                            if (!copyToken->loadAcquire())
+                                qCWarning(logVersion) << QStringLiteral("[安装] 库文件拷贝校验失败: %1").arg(srcLib);
+                        } else {
+                            qCInfo(logVersion) << QStringLiteral("[安装] 库文件拷贝完成: %1").arg(srcLib);
+                        }
                     }
-                }
 
-                // 3. Copy assets (skip existing)
-                const QString srcAssets = tempDir + QStringLiteral("/assets");
-                const QString dstAssets = m_gameDir + QStringLiteral("/assets");
-                if (copyOk && QDir(srcAssets).exists()) {
-                    QDir().mkpath(dstAssets);
-                    if (!copyRecursiveMissing(srcAssets, dstAssets)) {
-                        copyOk = false;
-                        qCWarning(logVersion) << QStringLiteral("[安装] 资源文件拷贝校验失败: %1").arg(srcAssets);
-                    } else {
-                        qDebug() << "[install] Copied assets (missing only):" << srcAssets;
+                    // 3. Copy assets (skip existing)
+                    const QString srcAssets = tempDir + QStringLiteral("/assets");
+                    const QString dstAssets = gameDir + QStringLiteral("/assets");
+                    if (copyOk && QDir(srcAssets).exists()) {
+                        QDir().mkpath(dstAssets);
+                        if (!copyRecursiveMissing(srcAssets, dstAssets, copyToken.get())) {
+                            copyOk = false;
+                            if (!copyToken->loadAcquire())
+                                qCWarning(logVersion) << QStringLiteral("[安装] 资源文件拷贝校验失败: %1").arg(srcAssets);
+                        } else {
+                            qCInfo(logVersion) << QStringLiteral("[安装] 资源文件拷贝完成: %1").arg(srcAssets);
+                        }
                     }
-                }
 
-                if (!copyOk) {
-                    // 残缺拷贝：删除目标版本文件夹并抛出安装失败
-                    emit logMessage(tr("[失败] 安装文件拷贝校验失败，已清理残缺产物"));
-                    if (ds) {
-                        for (int i = 0; i < ds->steps.size(); i++)
-                            updateStep(installId, i, QStringLiteral("failed"), 0);
-                        ds->markFailed(tr("安装文件拷贝校验失败（文件不完整）"));
+                    const bool cancelled = copyToken->loadAcquire() != 0;
+                    if (auto* app = QCoreApplication::instance()) {
+                        QMetaObject::invokeMethod(app, [self, installId, tempDir, copyOk, cancelled]() {
+                            if (self) self->finalizeMergedCopyResult(installId, tempDir, copyOk, cancelled);
+                        }, Qt::QueuedConnection);
                     }
-                    if (!m_gameDir.isEmpty())
-                        cleanupCanceledVersion(installId, m_gameDir);
-                    destroyMergedContext(installId);
-                    setInstalling(false);
-                    startNextFromQueue();
-                    emit installFinished(false);
-                    return;
-                }
-
-                // ── 清理原版 MC 版本文件夹 —— 已删除（P0 数据丢失，2026-11-25）──
-                // 旧实现：OptiFine/Forge 安装**成功**后调 cleanupCanceledVersion(ds->mcVersion)，
-                // 把用户原本就有的原版版本目录整目录删掉（1.21.4 消失；26.2 仅因有 saves/ 幸存）。
-                // 成功路径不允许删除任何用户已存在的目录（见 cleanupCanceledVersion 的"本次新建"守卫）。
-                if (ds && !ds->mcVersion.isEmpty())
-                    refreshInstalled();   // 列表对账，但不删任何目录
-
-                emit logMessage(tr("安装完成"));
-                setInstallPhase(tr("完成"));
-                refreshInstalled();
-                refreshInstalled();
-                // ── Fabric API 未下载完：标记封装完成但暂不收尾，等 API 完成后统一 finishInstall ──
-                // （原逻辑 API 完成回调里 !bootstrapperDone 直接 finishInstall → 封装没跑 → 版本残缺；
-                //   这里抢先 finishInstall → API 文件没下载完 → 丢失）
-                if (ds && ds->fabricApiPending) {
-                    auto* ctx2 = m_mergedContexts.value(installId, nullptr);
-                    if (ctx2) ctx2->bootstrapperDone = true;
-                    qCInfo(logVersion) << QStringLiteral("[TRACE-f] 封装+copy 完成 ctx2=%1 等待 Fabric API 后收尾")
-                        .arg(ctx2 ? QStringLiteral("yes") : QStringLiteral("NULL"));
-                    // 等 API：不 finishInstall、不复位安装状态、不发 installFinished（避免 QML 提前收尾）
-                    return;
-                } else {
-                    finishInstall(installId);
-                }
+                });
+                return;
             } else {
                 const QString failErr = errMsg.isEmpty() ? tr("模组加载器安装失败") : errMsg;
                 // ── 可重试型安装失败自动重装 1 次（网络/超时类；配置/校验类直接终态）──
@@ -9974,6 +10255,13 @@ int VersionBackend::cleanupOrphanTempDirsIfIdle()
 
 void VersionBackend::destroyMergedContext(const QString& installId)
 {
+    if (auto* c = m_mergedContexts.value(installId, nullptr); c && c->finalizeCopyRunning) {
+        // 最终拷贝仍读 tempDir：只发取消，真正销毁等 finalizeMergedCopyResult。
+        c->failed = true;
+        if (c->finalizeCopyCancel) c->finalizeCopyCancel->storeRelease(1);
+        qCInfo(logVersion) << QStringLiteral("[取消] destroyMergedContext 延后到最终拷贝结束: %1").arg(installId);
+        return;
+    }
     auto* ctx = m_mergedContexts.take(installId);
     if (!ctx) return;
 

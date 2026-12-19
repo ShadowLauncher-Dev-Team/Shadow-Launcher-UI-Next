@@ -2614,8 +2614,8 @@
     </message>
     <message>
         <location filename="../ui/pages/SetDownloadPane.qml" line="77"/>
-        <source>上限 24（下载引擎的硬上限）；第三方镜像并发过高会被限流</source>
-        <translation>上限 24（下载引擎的硬上限）；第三方镜像并发过高会被限流</translation>
+        <source>默认按 CPU 核数自动选择（64–192）；调低可限制同时连接数</source>
+        <translation>默认按 CPU 核数自动选择（64–192）；调低可限制同时连接数</translation>
     </message>
     <message>
         <location filename="../ui/pages/SetDownloadPane.qml" line="101"/>
@@ -8743,8 +8743,8 @@
     </message>
     <message>
         <location filename="../ui/pages/VersionPage.qml" line="194"/>
-        <source>切换失败：这个文件夹不是有效的游戏目录</source>
-        <translation>切换失败：这个文件夹不是有效的游戏目录</translation>
+        <source>切换失败：文件夹不存在或无法访问</source>
+        <translation>切换失败：文件夹不存在或无法访问</translation>
     </message>
     <message>
         <location filename="../ui/pages/VersionPage.qml" line="197"/>
@@ -10611,6 +10611,39 @@
         <location filename="../ui/pages/VsToolsPane.qml" line="534"/>
         <source>已开始导出用户数据</source>
         <translation>已开始导出用户数据</translation>
+    </message>
+</context>
+<context>
+    <name>UpdateChangelogDialog</name>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>本次更新内容</source>
+        <translation>本次更新内容</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>已更新到 %1，以下是这个版本带来的变化</source>
+        <translation>已更新到 %1，以下是这个版本带来的变化</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>更新完成，以下是这个版本带来的变化</source>
+        <translation>更新完成，以下是这个版本带来的变化</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>滚动查看完整内容</source>
+        <translation>滚动查看完整内容</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>更新已完成，感谢你的支持</source>
+        <translation>更新已完成，感谢你的支持</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>我知道了</source>
+        <translation>我知道了</translation>
     </message>
 </context>
 </TS>

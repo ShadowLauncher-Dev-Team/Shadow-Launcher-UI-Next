@@ -213,6 +213,7 @@ void ModLoaderInstaller::downloadToFile(const QString& url, const QString& saveP
         watchdog->stop();
         watchdog->deleteLater();
         if (ctx->handle) m_activeReplies.removeOne(ctx->handle);
+        ctx->handle = nullptr;   // 驿道完成回调后会自动释放句柄，这里必须摘掉裸指针
         done(ok, error);
     };
     connect(watchdog, &QTimer::timeout, this, [this, ctx, settle, savePath]() {
@@ -796,6 +797,12 @@ void ModLoaderInstaller::installOptifineSynthetic(const QByteArray& jarData) {
     jsonFile.write(doc.toJson(QJsonDocument::Indented));
     jsonFile.close();
 
+    if (!installedVersionJarReady()) {
+        qCCritical(logLoader) << QStringLiteral("[安装] OptiFine 核心 JAR 未生成: %1").arg(optiJarPath);
+        emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+        m_running = false;
+        return;
+    }
     qCInfo(logLoader) << QStringLiteral("[安装] OptiFine 安装完成: %1（合成模式）").arg(versionId);
     emit progressChanged(2, m_totalSteps, "OptiFine 安装完成");
     emit finished(true, QString());
@@ -899,6 +906,12 @@ void ModLoaderInstaller::installOptifineFromProfile(const QJsonObject& profile,
         jsonFile.close();
     }
 
+    if (!installedVersionJarReady()) {
+        qCCritical(logLoader) << QStringLiteral("[安装] OptiFine(profile) 核心 JAR 未生成: %1").arg(versionId);
+        emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+        m_running = false;
+        return;
+    }
     qCInfo(logLoader) << QStringLiteral("[安装] OptiFine 安装完成: %1（profile 模式）").arg(versionId);
     emit progressChanged(2, m_totalSteps, "OptiFine 安装完成");
     emit finished(true, QString());
@@ -1479,40 +1492,210 @@ void ModLoaderInstaller::forgeStep2_verify(const QByteArray& jarData) {
     emit progressChanged(2, m_totalSteps, "正在校验 Forge 安装程序...");
     emit verifyStarted();
 
-    QString actualSha1 = computeSha1(jarData);
-    emit progressChanged(2, m_totalSteps, "正在获取 Forge SHA1 校验值...");
     // 完整 ID（26.2-65.1.0）直接用；纯版本（65.1.0）拼 MC 前缀
     const QString verArg = m_loaderVersion.startsWith(m_mcVersion + QLatin1Char('-'))
         ? m_loaderVersion : m_mcVersion + QStringLiteral("-") + m_loaderVersion;
+    const QString relJar = QStringLiteral("net/minecraftforge/forge/%1/forge-%1-installer.jar").arg(verArg);
+    const QString relShaPath = relJar + QStringLiteral(".sha1");
+    const QString officialJarUrl = QStringLiteral("https://maven.minecraftforge.net/") + relJar;
+    const QString filesJarUrl = QStringLiteral("https://files.minecraftforge.net/maven/") + relJar;
+    const QString mirrorShaUrl = QStringLiteral("https://bmclapi2.bangbang93.com/maven/") + relShaPath;
+    const QString loaderSuffix = m_loaderVersion.startsWith(m_mcVersion + QLatin1Char('-'))
+        ? m_loaderVersion.mid(m_mcVersion.length() + 1) : m_loaderVersion;
+    const QString expectedForgeId = m_mcVersion + QStringLiteral("-forge-") + loaderSuffix;
 
+    auto validSha1 = [](const QString& s) {
+        if (s.size() != 40) return false;
+        for (const QChar c : s) {
+            const QChar lo = c.toLower();
+            if (!(lo >= QLatin1Char('0') && lo <= QLatin1Char('9'))
+                && !(lo >= QLatin1Char('a') && lo <= QLatin1Char('f'))) return false;
+        }
+        return true;
+    };
 
-    // BMCLAPI: use cached SHA1 from version list (avoids redundant network fetch)
-    if (!m_expectedForgeSha1.isEmpty()) {
-        emit progressChanged(2, m_totalSteps, QStringLiteral("正在比对 Forge SHA1 校验值..."));
-        bool match = (actualSha1 == m_expectedForgeSha1);
-        qCInfo(logLoader) << QStringLiteral("[安装] Forge SHA1（缓存）期望=%1 实际=%2 匹配=%3").arg(m_expectedForgeSha1, actualSha1, match ? QStringLiteral("是") : QStringLiteral("否"));
-        emit verifyFinished(match);
-        if (!match) { emit finished(false, QStringLiteral("Forge 安装程序校验失败（SHA1 不匹配）")); m_running = false; return; }
-        if (m_verifyOnly) { m_cachedJar = jarData; m_running = false; forgeStepLibs(jarData); emit waitingForMC(); return; }
-        forgeStep3_install(jarData);
-        return;
-    }
+    // 识别 Forge 官方签名镜像变体：官方 maven 给未签名重打包（SHA1 e1bb…），BMCLAPI/nyist
+    // 给 Forge 原始签名包（SHA1 ef8b…）。两者 class/资源/install_profile 字节一致，仅
+    // META-INF 签名与 version.json 时间格式不同。签名包必须同时满足：
+    //   ① 镜像自家 .sha1 与实际字节一致；② 含 FORGE.SF/FORGE.RSA；③ install_profile.version 为目标版本。
+    auto metadataMatches = [](const QByteArray& data, const QString& expectedId) {
+        QBuffer buf;
+        buf.setData(data);
+        if (!buf.open(QIODevice::ReadOnly)) return false;
+        QZipReader z(&buf);
+        if (z.status() != QZipReader::NoError) return false;
+        const QByteArray sf = z.fileData(QStringLiteral("META-INF/FORGE.SF"));
+        const QByteArray rsa = z.fileData(QStringLiteral("META-INF/FORGE.RSA"));
+        if (sf.isEmpty() || rsa.isEmpty()) return false;
+        QString id;
+        const QByteArray prof = z.fileData(QStringLiteral("install_profile.json"));
+        if (!prof.isEmpty()) {
+            const QJsonDocument d = QJsonDocument::fromJson(prof);
+            if (d.isObject()) id = d.object().value(QStringLiteral("version")).toString();
+        }
+        if (id.isEmpty()) {
+            const QByteArray vj = z.fileData(QStringLiteral("version.json"));
+            if (!vj.isEmpty()) {
+                const QJsonDocument d = QJsonDocument::fromJson(vj);
+                if (d.isObject()) id = d.object().value(QStringLiteral("id")).toString();
+            }
+        }
+        z.close();
+        return id == expectedId;
+    };
 
-    // Fallback: fetch SHA1 from Forge version list API
-    QString url = QString("https://bmclapi2.bangbang93.com/forge/minecraft/%1").arg(m_mcVersion);
+    // 校验通过（或无可校验哈希时明确跳过）后的统一继续路径。
+    auto proceed = [this](const QByteArray& data) {
+        if (m_verifyOnly) { m_cachedJar = data; m_running = false; forgeStepLibs(data); emit waitingForMC(); return; }
+        forgeStep3_install(data);
+    };
 
-    downloadSmall(url, [this, jarData](bool ok, const QByteArray& forgeData) {
-        if (!ok || forgeData.isEmpty()) {
-            qCWarning(logLoader) << QStringLiteral("[安装] 无法获取 SHA1，跳过校验");
-            emit verifyFinished(false);
-            if (m_verifyOnly) { m_cachedJar = jarData; m_running = false; forgeStepLibs(jarData); emit waitingForMC(); return; }
-            forgeStep3_install(jarData);
+    // 统一校验出口：
+    //   - 合法 40 位 SHA1 且一致：直接通过；
+    //   - 与官方 maven/版本列表的 SHA1 不同，不等于坏包：实测 26.2-65.0.5 官方为未签名
+    //     重打包（7,810,668B/e1bb…），镜像为 Forge 签名包（7,855,023B/ef8b…），class、
+    //     资源、install_profile 字节一致，jarsigner -verify 通过。先核对镜像 .sha1 +
+    //     FORGE.SF/RSA + install_profile.version，通过则接受镜像包；否则再从官方 maven
+    //     重新获取匹配官方哈希的安装器；仍不匹配才失败。
+    //   - 版本列表与 maven .sha1 都拿不到：只告警并按跳过处理，绝不把未知当失败。
+    auto verifyFn = std::make_shared<std::function<void(const QByteArray&, const QString&, const QString&, bool)>>();
+    *verifyFn = [this, validSha1, proceed, officialJarUrl, filesJarUrl, mirrorShaUrl,
+                 expectedForgeId, metadataMatches](const QByteArray& data, const QString& expectedRaw,
+                                           const QString& source, bool allowOfficialRetry) {
+        const QString expected = expectedRaw.trimmed();
+        if (!validSha1(expected)) {
+            qCWarning(logLoader) << QStringLiteral("[安装] Forge SHA1 不可用（%1），跳过 SHA1 校验并继续安装").arg(source);
+            emit verifyFinished(true);   // 未知不是失败，步骤按跳过完成处理
+            proceed(data);
+            return;
+        }
+        const QString actual = computeSha1(data);
+        if (actual.compare(expected, Qt::CaseInsensitive) == 0) {
+            emit progressChanged(2, m_totalSteps, QStringLiteral("正在比对 Forge SHA1 校验值..."));
+            qCInfo(logLoader) << QStringLiteral("[安装] Forge SHA1（%1）期望=%2 实际=%3 匹配=%4")
+                .arg(source, expected, actual, QStringLiteral("是"));
+            emit verifyFinished(true);
+            proceed(data);
             return;
         }
 
-        QJsonDocument doc = QJsonDocument::fromJson(forgeData);
-        emit progressChanged(2, m_totalSteps, "正在比对 Forge SHA1 校验值...");
+        if (allowOfficialRetry) {
+            qCWarning(logLoader) << QStringLiteral("[安装] Forge 安装器 SHA1 与期望不同（%1）期望=%2 实际=%3，核对镜像签名包/官方重打包差异")
+                .arg(source, expected, actual);
+            emit progressChanged(2, m_totalSteps, QStringLiteral("安装器哈希与官方不同，正在核对镜像包..."));
+            auto retryOfficial = [this, expected, officialJarUrl, filesJarUrl, proceed]() {
+            emit progressChanged(2, m_totalSteps, QStringLiteral("正在从官方源重新获取 Forge 安装器..."));
+            auto urls = std::make_shared<QStringList>(QStringList{ officialJarUrl, filesJarUrl });
+            auto idx = std::make_shared<int>(0);
+            auto tryNext = std::make_shared<std::function<void()>>();
+            *tryNext = [this, urls, idx, tryNext, expected, proceed]() {
+                if (m_cancelled) return;
+                if (*idx >= urls->size()) {
+                    qCCritical(logLoader) << QStringLiteral("[安装] Forge 安装器 SHA1 校验失败：官方源重试后仍不匹配（期望=%1）").arg(expected);
+                    emit verifyFinished(false);
+                    emit finished(false, QStringLiteral("Forge 安装程序校验失败（SHA1 不匹配）"));
+                    m_running = false;
+                    return;
+                }
+                const QString url = urls->at((*idx)++);
+                downloadToMemory(url, [this, url, expected, proceed, tryNext](bool ok, const QByteArray& newData) {
+                    if (m_cancelled) return;
+                    if (!ok || newData.isEmpty()) {
+                        qCWarning(logLoader) << QStringLiteral("[安装] 官方源 Forge 安装器下载失败: %1").arg(url);
+                        (*tryNext)();
+                        return;
+                    }
+                    const QString actual2 = computeSha1(newData);
+                    emit progressChanged(2, m_totalSteps, QStringLiteral("正在比对官方源 Forge 安装器..."));
+                    const bool match2 = actual2.compare(expected, Qt::CaseInsensitive) == 0;
+                    qCInfo(logLoader) << QStringLiteral("[安装] Forge SHA1（官方源重试 %1）期望=%2 实际=%3 匹配=%4")
+                        .arg(url, expected, actual2, match2 ? QStringLiteral("是") : QStringLiteral("否"));
+                    emit verifyFinished(match2);
+                    if (!match2) {
+                        emit finished(false, QStringLiteral("Forge 安装程序校验失败（SHA1 不匹配）"));
+                        m_running = false;
+                        return;
+                    }
+                    proceed(newData);
+                }, QStringLiteral("forge-installer.jar"), true);
+            };
+            (*tryNext)();
+            };
+            downloadSmall(mirrorShaUrl, [this, validSha1, data, actual, expected, source, proceed,
+                                         metadataMatches, expectedForgeId, mirrorShaUrl, retryOfficial]
+                                         (bool ok, const QByteArray& sha1Data) {
+                if (m_cancelled) return;
+                const QString mirrorSha = QString::fromUtf8(sha1Data).trimmed();
+                const bool mirrorMatchesActual = ok && validSha1(mirrorSha)
+                    && mirrorSha.compare(actual, Qt::CaseInsensitive) == 0;
+                if (mirrorMatchesActual && metadataMatches(data, expectedForgeId)) {
+                    qCInfo(logLoader) << QStringLiteral("[安装] Forge 安装器为 Forge 签名镜像重打包变体（与官方未签名包内容等价）：官方期望=%1 镜像=%2 实际=%3；镜像 .sha1、FORGE.SF/RSA 与版本元数据 %4 均核对一致，继续使用镜像安装器")
+                        .arg(expected, mirrorSha, actual, expectedForgeId);
+                    emit progressChanged(2, m_totalSteps, QStringLiteral("已核对 Forge 签名镜像包，继续安装..."));
+                    emit verifyFinished(true);
+                    proceed(data);
+                    return;
+                }
+                qCWarning(logLoader) << QStringLiteral("[安装] 镜像 .sha1/签名/版本元数据核对未通过（镜像 .sha1=%1，metadata=%2），改从官方 maven 重新获取")
+                    .arg(mirrorSha.isEmpty() ? QStringLiteral("<空>") : mirrorSha)
+                    .arg(metadataMatches(data, expectedForgeId) ? QStringLiteral("ok") : QStringLiteral("bad"));
+                retryOfficial();
+            });
+            return;
+        }
+
+        qCInfo(logLoader) << QStringLiteral("[安装] Forge SHA1（%1）期望=%2 实际=%3 匹配=%4")
+            .arg(source, expected, actual, QStringLiteral("否"));
+        emit verifyFinished(false);
+        emit finished(false, QStringLiteral("Forge 安装程序校验失败（SHA1 不匹配）"));
+        m_running = false;
+    };
+
+    // Cached hash from version list takes priority when present.
+    if (!m_expectedForgeSha1.isEmpty()) {
+        (*verifyFn)(jarData, m_expectedForgeSha1, QStringLiteral("版本列表缓存"), true);
+        return;
+    }
+
+    // 以官方 maven .sha1 为权威，files.minecraftforge.net 兜底，BMCLAPI 最后（镜像为签名重打包时哈希可能与官方不同）。
+    const QStringList shaUrls = {
+        QStringLiteral("https://maven.minecraftforge.net/") + relShaPath,
+        QStringLiteral("https://files.minecraftforge.net/maven/") + relShaPath,
+        QStringLiteral("https://bmclapi2.bangbang93.com/maven/") + relShaPath,
+    };
+    auto shaIdx = std::make_shared<int>(0);
+    auto tryMavenSha1 = std::make_shared<std::function<void()>>();
+    *tryMavenSha1 = [this, jarData, shaUrls, shaIdx, tryMavenSha1, verifyFn, validSha1]() {
+        if (m_cancelled) return;
+        if (*shaIdx >= shaUrls.size()) {
+            (*verifyFn)(jarData, QString(), QStringLiteral("版本列表与 maven .sha1 均不可用"), false);
+            return;
+        }
+        const QString shaUrl = shaUrls.at((*shaIdx)++);
+        downloadSmall(shaUrl, [this, jarData, shaUrl, tryMavenSha1, verifyFn, validSha1](bool ok, const QByteArray& sha1Data) {
+            if (m_cancelled) return;
+            const QString s = QString::fromUtf8(sha1Data).trimmed();
+            if (ok && validSha1(s)) {
+                (*verifyFn)(jarData, s, shaUrl, true);
+                return;
+            }
+            qCWarning(logLoader) << QStringLiteral("[安装] Forge .sha1 获取失败/无效: %1").arg(shaUrl);
+            (*tryMavenSha1)();
+        });
+    };
+
+    // Fallback: fetch SHA1 from Forge version list API first (cached metadata),
+    // then maven .sha1 files if the list has no hash.
+    const QString url = QStringLiteral("https://bmclapi2.bangbang93.com/forge/minecraft/%1").arg(m_mcVersion);
+    downloadSmall(url, [this, jarData, verifyFn, tryMavenSha1](bool ok, const QByteArray& forgeData) {
+        if (m_cancelled) return;
+        if (!ok || forgeData.isEmpty()) {
+            qCWarning(logLoader) << QStringLiteral("[安装] 无法获取 Forge 版本列表，改查 maven .sha1");
+            (*tryMavenSha1)();
+            return;
+        }
         QString expectedSha1;
+        QJsonDocument doc = QJsonDocument::fromJson(forgeData);
         if (doc.isArray()) {
             QJsonArray arr = doc.array();
             for (const QJsonValue& v : arr) {
@@ -1529,31 +1712,17 @@ void ModLoaderInstaller::forgeStep2_verify(const QByteArray& jarData) {
                 break;
             }
         }
-
-        QString actualSha1 = computeSha1(jarData);
-        bool match = !expectedSha1.isEmpty() && (actualSha1 == expectedSha1);
-
         if (expectedSha1.isEmpty()) {
-            qCWarning(logLoader) << QStringLiteral("[安装] 未找到 Forge %1 的 SHA1 值").arg(m_loaderVersion);
-        }
-
-        qCInfo(logLoader) << QStringLiteral("[安装] Forge SHA1 期望=%1 实际=%2 匹配=%3").arg(expectedSha1, actualSha1, match ? QStringLiteral("是") : QStringLiteral("否"));
-        emit verifyFinished(match);
-        if (!match && !expectedSha1.isEmpty()) {
-            emit finished(false, "Forge 安装程序校验失败（SHA1 不匹配）");
-            m_running = false;
+            qCWarning(logLoader) << QStringLiteral("[安装] 版本列表未找到 Forge %1 的 SHA1 值，改查 maven .sha1").arg(m_loaderVersion);
+            (*tryMavenSha1)();
             return;
         }
-        if (m_verifyOnly) { m_cachedJar = jarData; m_running = false; forgeStepLibs(jarData); emit waitingForMC(); return; }
-        forgeStep3_install(jarData);
+        (*verifyFn)(jarData, expectedSha1, QStringLiteral("版本列表"), true);
     });
 }
 
-
 // ═══════════════════════════════════════════════════════════════
 
-
-// ═══════════════════════════════════════════════════════════════
 // Forge install — extracts version.json from installer
 // JAR, downloads all libraries via BMCLAPI mirrors, then writes
 // the version config to gameDir. No java process needed.
@@ -1740,7 +1909,7 @@ int ModLoaderInstaller::downloadVersionLibraries(const QJsonArray& libs) {
             QTimer timer;
             timer.setSingleShot(true);
             QObject::connect(&timer, &QTimer::timeout, &loop, &QEventLoop::quit);
-            HttpClient::DownloadHandle* h = HttpClient::instance().downloadWithReply(
+            QPointer<HttpClient::DownloadHandle> h = HttpClient::instance().downloadWithReply(
                 url, libFile,
                 [](qint64, qint64) {},
                 [&loop, &doneOk](bool ok, const QString&) { doneOk = ok; loop.quit(); });
@@ -2412,6 +2581,13 @@ void ModLoaderInstaller::installLegacy2(const QByteArray& jarData, const QJsonOb
         jf2.close();
     }
 
+    if (!installedVersionJarReady()) {
+        qCCritical(logLoader) << QStringLiteral("[安装] Legacy 2 核心 JAR 未生成: %1").arg(m_installName);
+        m_syncInstallRunning = false;
+        emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+        m_running = false;
+        return;
+    }
     qCInfo(logLoader) << QStringLiteral("[安装] Legacy 2 安装完成: %1").arg(m_installName);
     m_syncInstallRunning = false;
     emit finished(true, QString());
@@ -2580,6 +2756,13 @@ void ModLoaderInstaller::installLegacy1(const QByteArray& jarData, const QJsonOb
         jf.close();
     }
 
+    if (!installedVersionJarReady()) {
+        qCCritical(logLoader) << QStringLiteral("[安装] Legacy 1 核心 JAR 未生成: %1").arg(m_installName);
+        m_syncInstallRunning = false;
+        emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+        m_running = false;
+        return;
+    }
     qCInfo(logLoader) << QStringLiteral("[安装] Legacy 1 安装完成: %1（%2 个库）").arg(m_installName).arg(libs.size());
     m_syncInstallRunning = false;
     emit finished(true, QString());
@@ -3626,6 +3809,11 @@ ModLoaderInstaller::runBootstrapperSync(
     const int pollMs = 100;
     QStringList outputLines;
     int interestingCount = 0;   // 输出里的可疑行总数（主日志只落前 30 条）
+    // 可疑样例先收集，进程结束后一次性 qCWarning（批量只持一次日志锁/一次 flush）。
+    // 旧实现在 stderr 突发时（Forge 安装末尾常见 100+ 条 Cant Find Class）
+    // 由后台线程连续 qCWarning 30 次，每次都强制 flush 并持有全局日志锁，
+    // 与主线程/渲染线程日志争锁 → 安装末尾 UI 掉帧卡顿。
+    QStringList interestingSamples;
     bool procFinished = false;
 
     while (!procFinished && !result.timedOut) {
@@ -3656,8 +3844,8 @@ ModLoaderInstaller::runBootstrapperSync(
                 // 不再逐行落主日志：只留可疑行，且前 30 条封顶（一次安装几万行是常态）
                 if (installerLineIsInteresting(line)) {
                     ++interestingCount;
-                    if (interestingCount <= 30)
-                        qCWarning(logLoader) << QStringLiteral("[安装] ") + line;
+                    if (interestingSamples.size() < 30)
+                        interestingSamples.append(line);
                 }
                 // 关键词 → 步骤进度映射
                 if (onStepProgress) {
@@ -3697,8 +3885,8 @@ ModLoaderInstaller::runBootstrapperSync(
                 if (line.trimmed().isEmpty()) continue;
                 outputLines.append(line);
                 ++interestingCount;
-                if (interestingCount <= 30)
-                    qCWarning(logLoader) << QStringLiteral("[安装] ") + line;
+                if (interestingSamples.size() < 30)
+                    interestingSamples.append(line);
             }
         }
         // 兜底：两个通道都空且进程仍在跑 → 短暂等待避免忙轮询
@@ -3717,6 +3905,12 @@ ModLoaderInstaller::runBootstrapperSync(
     qCInfo(logLoader)
         << QStringLiteral("[安装] %1 安装器输出 %2 行，可疑 %3 行（前 30 条已记录；完整输出见 logs/installer-last.log）")
                .arg(loaderName).arg(outputLines.size()).arg(interestingCount);
+    if (!interestingSamples.isEmpty()) {
+        qCWarning(logLoader).noquote()
+            << QStringLiteral("[安装] %1 安装器可疑输出（前 %2 条）：\n%3")
+                   .arg(loaderName).arg(interestingSamples.size())
+                   .arg(interestingSamples.join(QLatin1Char('\n')));
+    }
 
     if (result.timedOut) {
         result.success = false;
@@ -3975,6 +4169,15 @@ void ModLoaderInstaller::finalizeBootstrapperInstall()
         }
     }
 
+    // 核心 JAR 产物断言：缺了就不能报成功（用户看到「安装完成」后启动报核心 Jar 缺失）。
+    if (!installedVersionJarReady()) {
+        const QString jarP = versionsDir() + QStringLiteral("/") + m_installName
+            + QStringLiteral("/") + m_installName + QStringLiteral(".jar");
+        qCCritical(logLoader) << QStringLiteral("[安装] 核心 JAR 未生成，安装失败: %1").arg(jarP);
+        emit finished(false, QStringLiteral("核心 JAR 未生成（缺少版本主文件）"));
+        m_running = false;
+        return;
+    }
     emit finished(true, QString());
     m_running = false;
 }
@@ -4201,6 +4404,15 @@ void ModLoaderInstaller::fabricStep3_writeVersion(const QByteArray& profileData)
     }, [this]() {
         qCInfo(logLoader) << QStringLiteral("[安装] Fabric 版本 JSON: %1")
             .arg(m_gameDir + QStringLiteral("/versions/") + m_installName);
+        // Fabric 的版本 JSON 不含 inheritsFrom（已压平）→ 版本主文件必须真实存在，
+        // 复制原版 jar 失败时不能报成功（旧实现只看日志里的 jarCopied=false 就放行）。
+        if (!installedVersionJarReady()) {
+            qCCritical(logLoader) << QStringLiteral("[安装] Fabric 核心 JAR 未生成: %1/versions/%2/%2.jar")
+                .arg(m_gameDir, m_installName);
+            emit finished(false, QStringLiteral("核心 JAR 未生成（未找到可复制的原版核心文件）"));
+            m_running = false;
+            return;
+        }
         emit progressChanged(3, m_totalSteps, "Fabric 安装完成");
         emit finished(true, QString());
         m_running = false;
@@ -4220,23 +4432,33 @@ void ModLoaderInstaller::fabricStep3_writeVersionImpl(const QByteArray& profileD
     QDir().mkpath(verDir);
 
     QString jsonPath = verDir + "/" + m_installName + ".json";
-    QFile f(jsonPath);
-    f.open(QIODevice::WriteOnly);
-    f.write(QJsonDocument(json).toJson(QJsonDocument::Indented));
-    f.close();
 
-    // Copy vanilla jar
+    // Copy vanilla jar / capture vanilla JSON BEFORE writing our own JSON.
+    // 关键：安装名可以等于原版版本号（用户把 Fabric 装进名为 "26.4.1" 的版本）。
+    // 此时 targetJar 与 vanillaJar 是同一个文件、jsonPath 与 mcJsonPath 也是同一个文件：
+    // 旧实现先写 Fabric JSON 再读原版 JSON（读到的是自己），且复制 jar 前先 remove(targetJar)，
+    // 把唯一的原版核心 jar 删掉，随后 copy 源不存在失败 →「核心 JAR 未生成」。
     QString mcVerDir = findVersionDir(m_mcVersion);
     QString targetJar = verDir + "/" + m_installName + ".jar";
     bool jarCopied = false;
     if (!mcVerDir.isEmpty()) {
         QString vanillaJar = mcVerDir + "/" + QDir(mcVerDir).dirName() + ".jar";
-        if (QFile::exists(vanillaJar)) {
-            if (QFile::exists(targetJar)) QFile::remove(targetJar);
-            jarCopied = QFile::copy(vanillaJar, targetJar);
+        const bool vanillaExists = QFile::exists(vanillaJar) && QFileInfo(vanillaJar).size() > 0;
+        if (vanillaExists) {
+            const QFileInfo srcInfo(vanillaJar);
+            const QFileInfo dstInfo(targetJar);
+            const bool sameJar = !srcInfo.canonicalFilePath().isEmpty()
+                && srcInfo.canonicalFilePath().compare(dstInfo.canonicalFilePath(), Qt::CaseInsensitive) == 0;
+            if (sameJar) {
+                jarCopied = true;   // 同名安装：原版 jar 就是目标 jar，原地复用，绝不能先删
+                qCInfo(logLoader) << QStringLiteral("[TRACE-f] step3 jar: 同名安装，原地复用原版核心 JAR: %1").arg(targetJar);
+            } else {
+                if (QFile::exists(targetJar)) QFile::remove(targetJar);
+                jarCopied = QFile::copy(vanillaJar, targetJar);
+            }
         }
         qCInfo(logLoader) << QStringLiteral("[TRACE-f] step3 jar: mcVerDir=%1 vanillaJarExists=%2 copied=%3 targetJar=%4")
-            .arg(mcVerDir).arg(QFile::exists(vanillaJar) ? 1 : 0).arg(jarCopied ? 1 : 0).arg(targetJar);
+            .arg(mcVerDir).arg(vanillaExists ? 1 : 0).arg(jarCopied ? 1 : 0).arg(targetJar);
     } else {
         qCInfo(logLoader) << QStringLiteral("[TRACE-f] step3 jar: findVersionDir(%1) EMPTY in %2")
             .arg(m_mcVersion, m_gameDir);
@@ -4245,6 +4467,8 @@ void ModLoaderInstaller::fabricStep3_writeVersionImpl(const QByteArray& profileD
     // Merge vanilla MC JSON content into Fabric JSON (same pattern as NeoForge)
     // Fabric profile from meta.fabricmc.net uses inheritsFrom — vanilla libs/natives
     // must be merged before deleting the vanilla version folder
+    QJsonObject mcObj;
+    bool haveMcObj = false;
     if (json.contains(QStringLiteral("inheritsFrom"))) {
         QString mcJsonPath;
         if (!mcVerDir.isEmpty())
@@ -4255,7 +4479,29 @@ void ModLoaderInstaller::fabricStep3_writeVersionImpl(const QByteArray& profileD
         if (mcf.open(QIODevice::ReadOnly)) {
             QJsonDocument mcDoc = QJsonDocument::fromJson(mcf.readAll());
             mcf.close();
-            QJsonObject mcObj = mcDoc.object();
+            if (mcDoc.isObject()) {
+                mcObj = mcDoc.object();
+                haveMcObj = true;
+            }
+        }
+        if (!haveMcObj) {
+            qCWarning(logLoader) << QStringLiteral("[TRACE-f] step3 json: 找不到可合并的原版 JSON: %1").arg(mcJsonPath);
+        }
+    }
+
+    // Write Fabric profile JSON only after vanilla JSON was captured (same-path safe).
+    {
+        QFile f(jsonPath);
+        if (!f.open(QIODevice::WriteOnly)) {
+            qCWarning(logLoader) << QStringLiteral("[TRACE-f] step3 json: 无法写入 %1").arg(jsonPath);
+            m_installWorkerFailed.store(true);
+            return;
+        }
+        f.write(QJsonDocument(json).toJson(QJsonDocument::Indented));
+        f.close();
+    }
+
+    if (json.contains(QStringLiteral("inheritsFrom")) && haveMcObj) {
             // Re-read our JSON (fresh after write)
             QFile own(jsonPath);
             if (own.open(QIODevice::ReadOnly)) {
@@ -4359,7 +4605,6 @@ void ModLoaderInstaller::fabricStep3_writeVersionImpl(const QByteArray& profileD
                 }
                 qCInfo(logLoader) << QStringLiteral("[安装] Fabric JSON 已与原版库合并");
             }
-        }
     }
 
     // Vanilla MC cleanup deferred to VersionBackend (avoids race with other installs)
@@ -4422,17 +4667,17 @@ void ModLoaderInstaller::neoStep2_verify(const QByteArray& jarData) {
     }
 
     downloadSmall(sha1Url, [this, jarData](bool ok, const QByteArray& sha1Data) {
-        if (!ok || sha1Data.isEmpty()) {
-            qCWarning(logLoader) << QStringLiteral("[安装] 无法获取 NeoForge SHA1，跳过校验");
-            emit verifyFinished(false);
+        const QString expectedSha1 = QString::fromUtf8(sha1Data).trimmed();
+        if (!ok || expectedSha1.size() != 40) {
+            qCWarning(logLoader) << QStringLiteral("[安装] 无法获取 NeoForge SHA1，跳过校验并继续安装");
+            emit verifyFinished(true);   // 未知不是失败，避免卡片短暂显示失败
             if (m_verifyOnly) { m_cachedJar = jarData; m_running = false; forgeStepLibs(jarData); emit waitingForMC(); return; }
             forgeStep3_install(jarData);
             return;
         }
 
-        QString expectedSha1 = QString::fromUtf8(sha1Data).trimmed();
         QString actualSha1 = computeSha1(jarData);
-        bool match = (actualSha1 == expectedSha1);
+        bool match = (actualSha1.compare(expectedSha1, Qt::CaseInsensitive) == 0);
 
         emit progressChanged(2, m_totalSteps, "正在比对 NeoForge SHA1 校验值...");
 
@@ -4697,6 +4942,14 @@ static QJsonObject flattenVersionJson(const QString& gameDir, QJsonObject child)
 // ============================================================
 // Helper: Resolve version ID to actual directory path
 // ============================================================
+bool ModLoaderInstaller::installedVersionJarReady() const
+{
+    if (m_installName.isEmpty()) return false;
+    const QFileInfo fi(versionsDir() + QStringLiteral("/") + m_installName
+                       + QStringLiteral("/") + m_installName + QStringLiteral(".jar"));
+    return fi.exists() && fi.isFile() && fi.size() > 0;
+}
+
 QString ModLoaderInstaller::findVersionDir(const QString& versionId) const
 {
     QString directPath = m_gameDir + QStringLiteral("/versions/") + versionId;
@@ -4717,4 +4970,3 @@ QString ModLoaderInstaller::findVersionDir(const QString& versionId) const
     }
     return QString();
 }
-

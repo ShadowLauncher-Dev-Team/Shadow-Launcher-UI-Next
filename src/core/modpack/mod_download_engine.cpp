@@ -74,11 +74,39 @@ void ModDownloadEngine::addFile(const QString& localPath, const QString& localNa
 void ModDownloadEngine::start()
 {
     if (m_state == Running) return;
+    // 2026-12-17：复用同一实例再次 start() 必须把上一轮的运行态与统计全部复位。
+    // 旧实现不清 m_completedFiles/m_failedFiles/m_downloadedBytes/m_largeActive/
+    // item.resumeFrom/tmpPath/rangeChecked/enoughBytes… → 第二轮计数从旧值继续，
+    // 旧临时文件/续传起点残留可能拼出带零洞的坏文件。先中止上一轮残留的请求与文件。
+    for (auto& it : m_items) {
+        if (it->reply) { it->reply->abort(); it->reply->deleteLater(); it->reply = nullptr; }
+        if (it->idleTimer) { it->idleTimer->stop(); it->idleTimer->deleteLater(); it->idleTimer = nullptr; }
+        if (it->outFile) { it->outFile->close(); it->outFile->deleteLater(); it->outFile = nullptr; }
+        for (auto& sg : it->segs) {
+            if (sg.reply) { sg.reply->abort(); sg.reply->deleteLater(); sg.reply = nullptr; }
+            if (sg.idleTimer) { sg.idleTimer->stop(); sg.idleTimer->deleteLater(); sg.idleTimer = nullptr; }
+            if (sg.outFile) { sg.outFile->close(); sg.outFile->deleteLater(); sg.outFile = nullptr; }
+            if (!sg.partPath.isEmpty()) QFile::remove(sg.partPath);
+        }
+        it->segs.clear();
+        if (!it->tmpPath.isEmpty()) QFile::remove(it->tmpPath);
+        it->tmpPath.clear();
+    }
     m_state = Running;
     m_cancelled = false;
     m_round = 0;
     m_active = 0;
+    m_completedFiles = 0;
+    m_failedFiles = 0;
+    m_downloadedBytes = 0;
+    m_totalBytes = 0;
+    m_largeActive = 0;
+    m_wastedBytes = 0;
+    m_emaMbps = 0.0;
+    m_speedRecords.clear();
     m_pending.clear();
+    m_largePending.clear();
+    m_totalFiles = m_items.size();
 
     // 任务大小降序（对齐夸父/山海经）：大文件先下，尾程只剩小文件，
     // 避免最后几个大文件单连接硬啃导致“越下越慢”的观感
@@ -93,6 +121,9 @@ void ModDownloadEngine::start()
         it->failCount = 0;
         it->fallbackPassDone = false;
         it->received = 0;
+        it->resumeFrom = 0;
+        it->rangeChecked = false;
+        it->enoughBytes = false;
         it->error.clear();
         it->slowSinceMs = 0;
         it->lastWatchBytes = 0;
@@ -103,10 +134,21 @@ void ModDownloadEngine::start()
         it->segFailedOnce = false;
         it->segmented = false;
         it->segAborting = false;
-        prepareSegments(it);            // ≥8MB 走分片通道
-        if (it->segmented) continue;    // 分片自己调度，不进普通队列
-        if (it->isLarge) m_largePending.append(it);
-        else m_pending.append(it);
+        it->upgrading = false;
+        it->segPrefix = 0;
+        it->segBytes = 0;
+        if (it->fileSize > 0) m_totalBytes += it->fileSize;
+        if (it->isLarge) {
+            // 2026-12-17：≥50MB 大文件先走独占的大文件通道（pump 里同一时刻只跑一个、
+            // 普通并发减半）。旧实现在这里对 idleDriven 场景也调用 prepareSegments →
+            // 大文件开局就分片、m_largePending 恒空，独占语义与并发让频全部失效；
+            // 尾程有空槽时仍由 watchTick 的运行中升级把它切成多段（按需提速）。
+            m_largePending.append(it);
+        } else {
+            prepareSegments(it);            // ≥8MB 小文件按空闲槽分片
+            if (it->segmented) continue;    // 分片自己调度，不进普通队列
+            m_pending.append(it);
+        }
     }
     m_lastSpeedBytes = m_downloadedBytes;
     m_speedClock.restart();
@@ -442,6 +484,9 @@ void ModDownloadEngine::launchRequest(std::shared_ptr<Item> it)
 
 void ModDownloadEngine::onReplyProgress(std::shared_ptr<Item> it, qint64 recv, qint64 total)
 {
+    // 2026-12-17：只接受当前 item 绑定的那个 reply 的信号。复用实例重启后，
+    // 旧 reply（已 abort）迟到的 progress/finished 不得污染新一轮的 it->reply / 计数。
+    if (QNetworkReply* r = qobject_cast<QNetworkReply*>(sender()); !r || it->reply != r) return;
     if (m_cancelled || it->state != 1) return;
     // 206 续传：新连接 recv 从 0 起，绝对进度 = resumeFrom + recv；total 为剩余部分
     const qint64 absRecv = it->resumeFrom + recv;
@@ -456,6 +501,9 @@ void ModDownloadEngine::onReplyProgress(std::shared_ptr<Item> it, qint64 recv, q
         // 于是 received 一旦超前就**永久卡住**：慢速看门狗每次读到
         // 的 delta 都是 0，把实测 1111KB/s 的文件判成「慢速」反复换源
         // —— 实测日志铁证。这里强制跟随实际值。
+        // 2026-12-17：回退的里程同时从 m_downloadedBytes 吐回（旧实现只改 received，
+        // 先前加进总字节的数值不回吐 → 进度可超过总量）。
+        m_downloadedBytes = qMax<qint64>(0, m_downloadedBytes + delta);
         it->received = absRecv;
     }
     // 有字节进展就算活跃：超时计时器原来只在 readyRead 重置，
@@ -475,6 +523,7 @@ void ModDownloadEngine::onReplyProgress(std::shared_ptr<Item> it, qint64 recv, q
 
 void ModDownloadEngine::onReadyRead(std::shared_ptr<Item> it)
 {
+    if (QNetworkReply* r = qobject_cast<QNetworkReply*>(sender()); !r || it->reply != r) return;
     if (m_cancelled || !it->reply || !it->outFile || it->state != 1) return;
     if (it->firstByteMs == 0) {
         it->firstByteMs = QDateTime::currentMSecsSinceEpoch();
@@ -491,6 +540,9 @@ void ModDownloadEngine::onReadyRead(std::shared_ptr<Item> it)
         it->rangeChecked = true;
         const int code = it->reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         if (code != 206) {
+            // 服务器忽略 Range 回 200 全量：已计入的续传前缀里程先吐回（否则进度虚高）
+            if (it->received > 0)
+                m_downloadedBytes = qMax<qint64>(0, m_downloadedBytes - it->received);
             it->resumeFrom = 0;
             it->received = 0;
             if (it->outFile) { it->outFile->resize(0); it->outFile->seek(0); }
@@ -514,7 +566,8 @@ void ModDownloadEngine::onReadyRead(std::shared_ptr<Item> it)
 void ModDownloadEngine::onReplyFinished(std::shared_ptr<Item> it)
 {
     if (!it->reply) return;
-    QNetworkReply* reply = it->reply;
+    QNetworkReply* reply = qobject_cast<QNetworkReply*>(sender());
+    if (!reply || reply != it->reply) return;   // 旧 reply 的迟到信号
     it->reply = nullptr;
     if (it->idleTimer) { it->idleTimer->stop(); it->idleTimer->deleteLater(); it->idleTimer = nullptr; }
 
@@ -1401,7 +1454,10 @@ void ModDownloadEngine::fallbackToSingle(std::shared_ptr<Item> it, const QString
         it->received = 0;
         if (!it->tmpPath.isEmpty()) { QFile::remove(it->tmpPath); it->tmpPath.clear(); }
     }
-    m_pending.append(it);
+    // 2026-12-17：大文件分片失败回退后仍走大文件通道（旧实现塞进普通队列，finishItem
+    // 却对 isLarge 减 m_largeActive —— 未加过却减，独占计数归零/错乱）。
+    if (it->isLarge) m_largePending.append(it);
+    else m_pending.append(it);
     pump();
 }
 

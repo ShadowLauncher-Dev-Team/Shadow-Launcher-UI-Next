@@ -134,6 +134,10 @@ private:
 
     bool ensureVanillaInstalled(const QString& mcVersion);
     QString versionsDir() const { return m_gameDir + "/versions"; }
+    /// 版本主文件（核心 JAR）是否已生成且非空。所有加载器收尾在 emit finished(true)
+    /// 之前都必须过这一关 —— 否则「安装成功」但 versions/<id>/<id>.jar 缺失，启动检查
+    /// 才报「核心 Jar 未找到版本 jar 文件，且无继承来源」。
+    bool installedVersionJarReady() const;
     QString computeSha1(const QByteArray& data);
     void emitByteProgress(const QString& name, qint64 received, qint64 total);
 

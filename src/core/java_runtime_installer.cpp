@@ -1,3 +1,4 @@
+#include <QPointer>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2025-2026 影 / Shadow / xiaole1173
 #include "java_runtime_installer.h"
@@ -18,6 +19,7 @@
 #include <QNetworkRequest>
 #include <QEventLoop>
 #include <QTimer>
+#include <QThreadPool>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -79,8 +81,8 @@ static QString safeZipEntryPath(const QString& entryName)
 // 目的：镜像里同时存在多个补丁版时，用数值挑最新，而不是字符串序（8u99 会排在 8u504 之后）。
 static QVector<int> parseJavaZipVersion(const QString& fileName)
 {
-    static const QRegularExpression re8(QStringLiteral("_(\d+)u(\d+)(?:b(\d+))?"));
-    static const QRegularExpression re9(QStringLiteral("_(\d+)\.(\d+)\.(\d+)"));
+    static const QRegularExpression re8(QStringLiteral("_(\\d+)u(\\d+)(?:b(\\d+))?"));
+    static const QRegularExpression re9(QStringLiteral("_(\\d+)\\.(\\d+)\\.(\\d+)"));
     QVector<int> v;
     auto m8 = re8.match(fileName);
     if (m8.hasMatch()) {
@@ -135,7 +137,14 @@ void JavaRuntimeInstaller::cleanupStaleCache()
     const QStringList tmpZips = root.entryList({ QStringLiteral(".tmp-jdk-*.zip") },
                                                QDir::Files | QDir::NoDotAndDotDot | QDir::Hidden);
     for (const QString& f : tmpZips) {
+        // 2026-12-17：另一个启动器进程可能正持锁下载/解压该 major —— 旧实现不持锁直接删
+        // 它的临时 zip / 半解压目录，两个实例并存时互相破坏安装。这里按 major 锁探测：
+        const QString major = f.mid(QStringLiteral(".tmp-jdk-").length()).section(QLatin1Char('.'), 0, 0);
+        QLockFile probe(cacheRoot + QStringLiteral("/jdk-%1.lock").arg(major));
+        probe.setStaleLockTime(600000);
+        if (!probe.tryLock(0)) continue;   // 有进程在安装该版本 → 不清理
         QFile::remove(cacheRoot + QStringLiteral("/") + f);
+        probe.unlock();
         qCInfo(logJava) << QStringLiteral("[Java安装] 清理残留临时文件: %1").arg(f);
     }
 
@@ -155,6 +164,9 @@ void JavaRuntimeInstaller::cleanupStaleCache()
         const QString exe = cacheRoot + QStringLiteral("/") + d + QStringLiteral("/bin/java.exe");
         if (QFile::exists(exe))
             continue;  // 有 java.exe → 交给安装流程判断，这里不动
+        QLockFile probe(cacheRoot + QStringLiteral("/jdk-%1.lock").arg(d));
+        probe.setStaleLockTime(600000);
+        if (!probe.tryLock(0)) continue;   // 另一进程正在安装这个 major，不删它的半成品
         QDir sub(cacheRoot + QStringLiteral("/") + d);
         if (sub.isEmpty()) {
             sub.rmdir(cacheRoot + QStringLiteral("/") + d);  // 空目录
@@ -162,6 +174,7 @@ void JavaRuntimeInstaller::cleanupStaleCache()
             sub.removeRecursively();
             qCInfo(logJava) << QStringLiteral("[Java安装] 清理半解压残留目录: %1").arg(d);
         }
+        probe.unlock();
     }
 }
 
@@ -352,6 +365,16 @@ void JavaRuntimeInstaller::onInstallDone(int idx, bool ok, const QString& error,
             emit logMessage(tr("%1 安装失败（%2），正在自动重试...").arg(item.label, error));
             // 延迟 800ms 后重试（给网络/锁释放时间）
             QTimer::singleShot(800, this, [this, idx, item]() {
+                if (m_cancelled) {
+                    // 2026-12-17：退避窗口里用户取消 → 旧实现照常再入并复位取消标志，
+                    // 取消后仍然下载安装并报成功。
+                    emit finished(false, tr("Java 安装已取消"));
+                    m_running = false;
+                    m_jobActive = false;
+                    emit runningChanged();
+                    return;
+                }
+                m_internalRetry = true;
                 installJavaAsync(item.major, item.type,
                     [this, idx](bool ok2, const QString& err2, const QString& exe2) {
                         onInstallDone(idx, ok2, err2, exe2);
@@ -383,6 +406,12 @@ void JavaRuntimeInstaller::cancelInstall()
         m_job.dlHandle->abort();
         m_job.dlHandle = nullptr;
     }
+    // 2026-12-17：列 zip 列表阶段也在途一个请求 —— 旧实现没有句柄可 abort，
+    // 取消后仍会继续走完列表并整包下载。这里一并中止。
+    if (m_job.listReply) {
+        m_job.listReply->abort();
+        m_job.listReply = nullptr;
+    }
     emit logMessage(tr("Java 安装取消请求已发送（当前版本下载完成后停止）"));
 }
 
@@ -402,7 +431,7 @@ QVariantList JavaRuntimeInstaller::scanSystemJavas()
         return m_detectedJavas;
     m_scanThreadRunning = true;
 
-    std::thread([this]() {
+    QThreadPool::globalInstance()->start([self = QPointer<JavaRuntimeInstaller>(this)]() {
         QVariantList results;
         QSet<QString> seen;
 
@@ -581,15 +610,17 @@ QVariantList JavaRuntimeInstaller::scanSystemJavas()
         }
 
         // 回到主线程发布结果
-        QMetaObject::invokeMethod(this, [this, results]() {
-            m_detectedJavas = results;
-            m_seenBinDirs.clear();
-            m_scanThreadRunning = false;
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, results]() {
+            if (!self) return;
+            self->m_detectedJavas = results;
+            self->m_seenBinDirs.clear();
+            self->m_scanThreadRunning = false;
             qCInfo(logJava) << QStringLiteral("[Java安装] 前置检测完成 共检测到 %1 个 Java")
                                    .arg(results.size());
-            emit systemJavaScanFinished();
+            emit self->systemJavaScanFinished();
         }, Qt::QueuedConnection);
-    }).detach();
+    });
 
     return m_detectedJavas;
 }
@@ -695,8 +726,12 @@ void JavaRuntimeInstaller::installJavaAsync(int majorVersion, const QString& typ
         return;
     }
     m_jobActive = true;
-    // 每次任务起点复位取消标志：否则上一次的取消会让本次解压在第一个条目就中止
-    m_cancelled = false;
+    if (!m_internalRetry) {
+        // 每次任务起点复位取消标志：否则上一次的取消会让本次解压在第一个条目就中止；
+        // 自动重试再入不进这里（不得把退避窗口里的用户取消冲掉）。
+        m_cancelled = false;
+    }
+    m_internalRetry = false;
     m_job = InstallJob{};
     m_job.major = majorVersion;
     m_job.type = type;
@@ -708,77 +743,62 @@ void JavaRuntimeInstaller::installJavaAsync(int majorVersion, const QString& typ
         + QStringLiteral("/java_cache/.tmp-jdk-%1.zip").arg(majorVersion);
     m_job.onDone = std::move(onDone);
 
-    // 已存在（完整校验通过：版本正确 + 核心文件齐全）→ 直接完成
-    // ── 2026-08-18：JDK 或完整 JRE（含 jdk.crypto.ec）均可复用 ──
-    // 缺损 JRE（Adoptium 裁剪版，缺 crypto.ec）不能复用 → 重下 JDK。
-    bool cacheValid = false;
-    if (QFile::exists(m_job.javaExe)
-        && verifyJavaMajor(m_job.javaExe) == m_job.major
-        && isJavaComplete(m_job.javaExe)) {
-        if (type == QLatin1String("jdk")) {
-            // JDK 或完整 JRE（含 crypto.ec 模块）都满足 NeoForge 需求
-            const QString javacExe = m_job.javaDir + QStringLiteral("/bin/javac.exe");
-            if (QFile::exists(javacExe)) {
-                cacheValid = true;   // 真 JDK
-            } else if (hasCryptoEcModule(m_job.javaExe)) {
-                cacheValid = true;   // 完整 JRE
-                qCInfo(logJava) << QStringLiteral("[Java安装] %1 缓存是完整 JRE（含 crypto.ec），可复用")
-                                       .arg(majorVersion);
-            } else {
-                qCInfo(logJava) << QStringLiteral("[Java安装] %1 缓存是缺损 JRE（缺 jdk.crypto.ec），需重下 JDK")
-                                       .arg(majorVersion);
+    // ── 缓存校验（后台线程）──
+    // 2026-12-17：旧实现在主线程同步跑 verifyJavaMajor/isJavaComplete/hasCryptoEcModule
+    // （每项都要 QProcess waitForFinished(8000) 等 `java.exe -version/--list-modules`，
+    // 锁前锁后各跑一遍，最坏卡 UI 几十秒且取消无法及时响应）。现在全部放到线程池，
+    // 回主线程只做状态判断与发起网络请求。
+    const int gen = ++m_javaCheckGen;
+    const QString javaDir = m_job.javaDir;
+    const QString javaExe = m_job.javaExe;
+    const QString typeCopy = type;
+    QPointer<JavaRuntimeInstaller> self(this);
+    QThreadPool::globalInstance()->start([self, gen, majorVersion, javaDir, javaExe, typeCopy]() {
+        if (!self) return;
+        auto cacheUsable = [&]() -> bool {
+            if (!QFile::exists(javaExe)) return false;
+            if (verifyJavaMajor(javaExe) != majorVersion) return false;
+            if (!isJavaComplete(javaExe)) return false;
+            if (typeCopy == QLatin1String("jdk")) {
+                const QString javacExe = javaDir + QStringLiteral("/bin/javac.exe");
+                return QFile::exists(javacExe) || hasCryptoEcModule(javaExe);
             }
-        } else {
-            cacheValid = true;
+            return true;
+        };
+        const bool cacheValid = cacheUsable();
+        QLockFile* lock = nullptr;
+        bool locked = false;
+        bool lockedValid = false;
+        if (!cacheValid) {
+            QDir().mkpath(QCoreApplication::applicationDirPath() + QStringLiteral("/java_cache"));
+            lock = new QLockFile(QCoreApplication::applicationDirPath()
+                + QStringLiteral("/java_cache/jdk-%1.lock").arg(majorVersion));
+            lock->setStaleLockTime(600000);
+            locked = lock->tryLock(1000);
+            if (locked) lockedValid = cacheUsable();
         }
-    }
-    if (cacheValid) {
-        finishJob(m_job.javaExe);
-        return;
-    }
-    // 存在但残缺/版本不符（上次解压中断残留：bin 解压了但 lib/modules 缺失）→ 删除重装
-    if (QFile::exists(m_job.javaExe)) {
-        qCWarning(logJava) << QStringLiteral("[Java安装] %1 缓存残缺（版本/完整性/类型校验失败），删除重装")
-                                  .arg(m_job.major);
-        QDir(m_job.javaDir).removeRecursively();
-    }
-
-    // 并发锁
-    QDir().mkpath(QCoreApplication::applicationDirPath() + QStringLiteral("/java_cache"));
-    m_job.lock = new QLockFile(QCoreApplication::applicationDirPath()
-        + QStringLiteral("/java_cache/jdk-%1.lock").arg(majorVersion));
-    m_job.lock->setStaleLockTime(600000);
-    if (!m_job.lock->tryLock(1000)) {
-        failJob(tr("Java %1 下载被其他进程锁定").arg(majorVersion));
-        return;
-    }
-    // 锁后复查：其他进程可能已装好（完整校验 + JDK/完整JRE 类型校验）
-    bool lockedCacheValid = false;
-    if (QFile::exists(m_job.javaExe)
-        && verifyJavaMajor(m_job.javaExe) == m_job.major
-        && isJavaComplete(m_job.javaExe)) {
-        if (type == QLatin1String("jdk")) {
-            const QString javacExe = m_job.javaDir + QStringLiteral("/bin/javac.exe");
-            lockedCacheValid = QFile::exists(javacExe)
-                               || hasCryptoEcModule(m_job.javaExe);
-        } else {
-            lockedCacheValid = true;
-        }
-    }
-    if (lockedCacheValid) {
-        finishJob(m_job.javaExe);
-        return;
-    }
-    if (QFile::exists(m_job.javaExe)) {
-        // 残缺（其他进程下载中断）→ 清理后继续自己装
-        QDir(m_job.javaDir).removeRecursively();
-    }
-
-    stepFetchZipList();
+        QMetaObject::invokeMethod(self.data(), [self, gen, cacheValid, lock, locked, lockedValid, majorVersion, javaDir, javaExe]() {
+            if (!self) { if (lock) { if (locked) lock->unlock(); delete lock; } return; }
+            if (gen != self->m_javaCheckGen) { if (lock) { if (locked) lock->unlock(); delete lock; } return; }
+            if (self->m_cancelled) { if (lock) { if (locked) lock->unlock(); delete lock; } self->failJob(tr("已取消")); return; }
+            if (cacheValid) { if (lock) { if (locked) lock->unlock(); delete lock; } self->finishJob(javaExe); return; }
+            self->m_job.lock = lock;
+            if (!locked) { self->failJob(tr("Java %1 下载被其他进程锁定").arg(majorVersion)); return; }
+            if (lockedValid) { self->finishJob(javaExe); return; }
+            // 持锁后才允许删除残缺缓存（上次解压中断残留：bin 解压了但 lib/modules 缺失）
+            if (QFile::exists(javaExe)) {
+                qCWarning(logJava) << QStringLiteral("[Java安装] %1 缓存残缺（版本/完整性/类型校验失败），删除重装")
+                                          .arg(majorVersion);
+                QDir(javaDir).removeRecursively();
+            }
+            self->stepFetchZipList();
+        }, Qt::QueuedConnection);
+    });
 }
 
 void JavaRuntimeInstaller::stepFetchZipList()
 {
+    if (m_cancelled) { failJob(tr("已取消")); return; }
     // 架构优先级：页面显式选的 > 自动检测；ARM64 → x64（Prism 模拟）
     QString arch = m_job.arch.isEmpty() ? m_cpuArch : m_job.arch;
     if (arch == QLatin1String("aarch64"))
@@ -798,8 +818,12 @@ void JavaRuntimeInstaller::stepFetchZipList()
     QNetworkRequest req{QUrl(mirrorBase)};
     req.setRawHeader("User-Agent", "ShadowLauncher/1.0");
     QNetworkReply* reply = nam->get(req);
+    m_job.listReply = reply;
     connect(reply, &QNetworkReply::finished, this, [this, reply, mirrorBase]() {
+        if (m_job.listReply == reply) m_job.listReply = nullptr;
         reply->deleteLater();
+        // 2026-12-17：列列表阶段取消：abort 后走这里，不再继续整包下载
+        if (m_cancelled) { failJob(tr("已取消")); return; }
         if (reply->error() != QNetworkReply::NoError) {
             failJob(tr("获取 Java %1 文件列表失败: %2").arg(m_job.major).arg(reply->errorString()));
             return;
@@ -821,6 +845,7 @@ void JavaRuntimeInstaller::stepFetchZipList()
 
 void JavaRuntimeInstaller::stepDownloadZip()
 {
+    if (m_cancelled) { failJob(tr("已取消")); return; }
     m_statusText = tr("正在下载 Java %1...").arg(m_job.major);
     emit progressChanged();
 
@@ -848,6 +873,9 @@ void JavaRuntimeInstaller::stepDownloadZip()
             emit downloadProgressChanged();
         },
         [this](bool ok, const QString& err) {
+            // 2026-12-17：下载结束即摘掉句柄（驿道完成回调后会自动 deleteLater，
+            // 旧代码放着不置空 → 后续 failJob/finishJob 的 abort() 会碰到已释放对象）。
+            m_job.dlHandle = nullptr;
             if (!ok) {
                 failJob(tr("下载 Java %1 失败: %2").arg(m_job.major).arg(err));
                 return;
@@ -876,12 +904,13 @@ void JavaRuntimeInstaller::stepExtractZip()
     const QString javaExe = m_job.javaExe;
     const int major = m_job.major;
 
-    std::thread([this, zipPath, javaDir, javaExe, major]() {
+    QThreadPool::globalInstance()->start([self = QPointer<JavaRuntimeInstaller>(this), zipPath, javaDir, javaExe, major]() {
         // ── 后台线程：读 zip + 解压 + 剥离顶层目录 ──
         QFile zipFile(zipPath);
         if (!zipFile.open(QIODevice::ReadOnly)) {
-            QMetaObject::invokeMethod(this, [this, major]() {
-                failJob(tr("无法读取 Java %1 压缩包").arg(major));
+            if (!self) return;
+            QMetaObject::invokeMethod(self.data(), [self, major]() {
+                if (self) self->failJob(tr("无法读取 Java %1 压缩包").arg(major));
             }, Qt::QueuedConnection);
             return;
         }
@@ -892,8 +921,9 @@ void JavaRuntimeInstaller::stepExtractZip()
         QBuffer buf;
         buf.setData(zipData);
         if (!buf.open(QIODevice::ReadOnly)) {
-            QMetaObject::invokeMethod(this, [this, major]() {
-                failJob(tr("Java %1 压缩包损坏").arg(major));
+            if (!self) return;
+            QMetaObject::invokeMethod(self.data(), [self, major]() {
+                if (self) self->failJob(tr("Java %1 压缩包损坏").arg(major));
             }, Qt::QueuedConnection);
             return;
         }
@@ -923,7 +953,8 @@ void JavaRuntimeInstaller::stepExtractZip()
         for (const auto& entry : entries) {
             // 取消：解压是"点了取消还在装"的唯一阶段（下载阶段能 abort 句柄）。
             // 已写出的文件由 failJob 的 removeRecursively 统一清掉。
-            if (m_cancelled) { cancelledEarly = true; break; }
+            if (!self) return;
+            if (self->m_cancelled) { cancelledEarly = true; break; }
             if (entry.isDir || entry.isSymLink) continue;
             QString rel = entry.filePath;
             if (!commonPrefix.isEmpty()) {
@@ -959,47 +990,45 @@ void JavaRuntimeInstaller::stepExtractZip()
         qCInfo(logJava) << QStringLiteral("[Java安装] %1 解压完成: %2 个文件，拒绝非法条目 %3 个")
                                .arg(major).arg(extracted).arg(rejected);
         if (cancelledEarly) {
-            QMetaObject::invokeMethod(this, [this, major]() {
-                failJob(m_cancelled ? tr("已取消") : tr("Java %1 解压已中止").arg(major));
+            if (!self) return;
+            QMetaObject::invokeMethod(self.data(), [self, major]() {
+                if (self) self->failJob(self->m_cancelled ? tr("已取消") : tr("Java %1 解压已中止").arg(major));
             }, Qt::QueuedConnection);
             return;
         }
         if (rejected > 0) {
             // 只跳过被拒绝的条目会让"半装"看起来装好了；直接判失败最安全
-            QMetaObject::invokeMethod(this, [this, major, rejected]() {
-                failJob(tr("Java %1 压缩包含 %2 个非法路径条目（疑似被篡改），已中止安装")
+            if (!self) return;
+            QMetaObject::invokeMethod(self.data(), [self, major, rejected]() {
+                if (self) self->failJob(tr("Java %1 压缩包含 %2 个非法路径条目（疑似被篡改），已中止安装")
                             .arg(major).arg(rejected));
             }, Qt::QueuedConnection);
             return;
         }
 
-        // ── 回主线程：验证 + 完成/失败 ──
-        QMetaObject::invokeMethod(this, [this, javaExe, javaDir, major]() {
-            // 验证
-            QString exe = javaExe;
-            if (!QFile::exists(exe)) {
-                const QString found = findJavaExeRecursive(javaDir);
-                if (found.isEmpty()) {
-                    failJob(tr("Java %1 解压后未找到 java.exe").arg(major));
-                    return;
-                }
-                exe = found;
-            }
+        // ── 验证（仍在工作线程：QProcess 校验不阻塞 UI）然后回主线程收尾 ──
+        if (!self) return;
+        QString exe = javaExe;
+        QString verifyErr;
+        if (!QFile::exists(exe)) {
+            exe = findJavaExeRecursive(javaDir);
+            if (exe.isEmpty()) verifyErr = tr("Java %1 解压后未找到 java.exe").arg(major);
+        }
+        if (verifyErr.isEmpty()) {
             const int realMajor = verifyJavaMajor(exe);
-            if (realMajor != major) {
-                failJob(tr("Java %1 版本校验失败（实际 %2）").arg(major).arg(realMajor));
-                return;
-            }
-            // 完整性校验：核心文件必须齐全（lib/modules、jvm.dll 等）
-            if (!isJavaComplete(exe)) {
-                failJob(tr("Java %1 解压不完整（缺少核心文件），请重试").arg(major));
-                return;
-            }
-
+            if (realMajor != major)
+                verifyErr = tr("Java %1 版本校验失败（实际 %2）").arg(major).arg(realMajor);
+            else if (!isJavaComplete(exe))
+                verifyErr = tr("Java %1 解压不完整（缺少核心文件），请重试").arg(major);
+        }
+        QMetaObject::invokeMethod(self.data(), [self, exe, verifyErr, major]() {
+            if (!self) return;
+            if (self->m_cancelled) { self->failJob(tr("已取消")); return; }
+            if (!verifyErr.isEmpty()) { self->failJob(verifyErr); return; }
             qCInfo(logJava) << QStringLiteral("[Java安装] Java %1 已就绪: %2").arg(major).arg(exe);
-            finishJob(exe);
+            self->finishJob(exe);
         }, Qt::QueuedConnection);
-    }).detach();
+    });
 }
 
 void JavaRuntimeInstaller::failJob(const QString& error)
@@ -1012,7 +1041,8 @@ void JavaRuntimeInstaller::failJob(const QString& error)
     // 清理残留：临时 zip（含 .part 分片）+ 半解压目录（避免下次检测到残缺 java.exe 误判"已安装"）
     QFile::remove(m_job.zipPath);
     QFile::remove(m_job.zipPath + QStringLiteral(".part"));
-    if (!m_job.javaDir.isEmpty()) {
+    if (!m_job.javaDir.isEmpty() && m_job.lock) {
+        // 只在本次确实持锁时清理；tryLock 失败时目录属于另一进程，不能删。
         QDir(m_job.javaDir).removeRecursively();
         qCInfo(logJava) << QStringLiteral("[Java安装] 已清理残留目录: %1").arg(m_job.javaDir);
     }

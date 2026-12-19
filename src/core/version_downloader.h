@@ -13,9 +13,7 @@
 #include <QAtomicInt>
 #include <functional>
 #include "utils/types.h"
-// Forward-declare (see version_downloader.cpp for full include)
-namespace ShadowDownloader { class FileDownloader; }
-class AssetDownloader;
+#include "single_get_downloader.h"
 
 namespace ShadowLauncher {
 
@@ -32,6 +30,9 @@ struct MirrorSource {
     QString libraryBase;
     QString jarHost;
     bool isDefault = false;
+    /// 是否是 Mojang 官方源。判断必须用这个稳定标志，**不能**拿 name 与 tr("Mojang 官方")
+    /// 比较——非中文界面下 tr() 返回译文而 name 仍是中文常量，比较恒不等 → 官方源被当成镜像。
+    bool official = false;
 
     // BMCLAPI 协议合规相关
     QString healthCheckUrl;     // 用于镜像健康检测的探测 URL
@@ -69,7 +70,11 @@ public:
     void setMirror(const MirrorSource& mirror);
     void setMinecraftDir(const QString& dir);
     void setCacheFallbackDir(const QString& dir);
+    /// 跨版本/跨游戏目录共享的 SHA-1 内容缓存根目录（见 utils/content_cache.h）
+    void setContentCacheDir(const QString& dir);
     void setDownloadConfig(const DownloadConfig& config);
+    /// 生效的并发上限（回归测试用：防止设置/引擎再次被悄悄夹回 24）。
+    int maxWorkers() const { return m_maxWorkers; }
 
     // Main entry: download a Minecraft version
     void downloadVersion(const QJsonObject& versionJson, const QString& versionId);
@@ -117,9 +122,6 @@ signals:
     /// QML can use this to show a retry UI or display missing file lists.
     void downloadFailedFiles(const QStringList& failedFiles);
 
-private slots:
-    void onAllFinishedV2();  // FileDownloader (v8) wrapper
-
 private:
     // --- Pipeline steps ---
     QMap<QString, QJsonObject> parseAssetIndex(const QJsonObject& assetIdx);
@@ -137,6 +139,9 @@ private:
         QString fullPath;
         QString expectedSha1;
         QString label;
+        /// 期望字节数（来自版本 JSON，0 = 未知）。sha1 缺失时退化比对大小；
+        /// 两者都有时也校验大小，避免「sha1 为空 → 只查存在」的假通过。
+        qint64 expectedSize = 0;
     };
     QVector<VerifyItem> collectVerifyItems(const QJsonObject& versionJson,
                                             const QString& versionId);
@@ -149,13 +154,13 @@ private:
     static QString formatSize(qint64 bytes);
 
     // --- Mirror fallback ---
-    /// badPaths：完整性校验明确判坏（缺失 / SHA1 不符）的文件。
-    /// 切镜像重下时据此清掉这些 assets，否则 AssetDownloader 的缓存预检查
-    /// 会按「存在 + 尺寸一致」判命中，坏文件永远不会被重新拉取（2026-11-20）。
+    /// badPaths：完整性校验明确判坏（缺失 / SHA1 不符）的文件，换镜像重下前删除。
     void retryWithNextMirror(const QStringList& badPaths = QStringList());
+    void startDownloadTasks(const QJsonObject& versionJson, const QString& versionId);
+    void startCollectedDownload();
+    void onUnifiedFinished(bool success, int failedCount, const QStringList& failedFiles);
 
-    // --- Cross-downloader coordination ---
-    void checkBothDownloadersDone();
+    void finishTransferPhase();
 
     /// 统一出口：对外只发「单调不回退」的进度（契约 §2/§3）。
     /// 镜像回退会新建引擎（计数从 0 起）、阶段 B 会抬高分母，两者都会造成回退。
@@ -165,8 +170,9 @@ private:
     MirrorSource m_mirror;
     QString m_minecraftDir;
     QString m_cacheFallbackDir;  // real gameDir for cache lookups (used when m_minecraftDir is a tempDir)
+    QString m_contentCacheDir;   // shared SHA-1 cache root (app data dir), survives game-dir switches
     DownloadConfig m_downloadCfg;
-    int m_maxWorkers = 16;  // 初值；实际值由 setDownloadConfig 从设置传入并夹到 1..512
+    int m_maxWorkers = defaultDownloadConcurrency();  // 实际值由 setDownloadConfig 传入并夹到 1..kMaxDownloadConcurrency
 
     // Mirror fallback: tracks current position in fallback chain
     QVector<MirrorSource> m_fallbackChain;
@@ -174,17 +180,12 @@ private:
     static constexpr double kFallbackThreshold = 0.3;
     static constexpr int kRaceTimeoutMs = 20000;    // 双源竞速请求超时
 
-    ShadowDownloader::FileDownloader* m_downloader = nullptr;
-    AssetDownloader* m_assetDownloader = nullptr;
+    SingleGetDownloader* m_singleDownloader = nullptr;
 
     QAtomicInt m_completedFiles{0};
     QAtomicInt m_totalFiles{0};
     QAtomicInteger<qint64> m_totalBytes{0};
     QAtomicInteger<qint64> m_downloadedBytes{0};
-
-    // Cross-downloader completion tracking
-    bool m_libTasksDone = false;
-    bool m_assetTasksDone = false;
 
     enum State { Idle, Running, Paused, Cancelled, Verifying, Done, Failed };
     State m_state = Idle;
@@ -199,7 +200,6 @@ private:
     // Cached for integrity verification
     QMap<QString, QJsonObject> m_assetObjects;
     QJsonObject m_currentVersionJson;
-    QStringList m_taskDestPaths;
 
     // Per-category total bytes (pre-computed from all tasks)
     qint64 m_categoryTotalBytes[3] = {0, 0, 0};

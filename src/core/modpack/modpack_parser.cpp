@@ -70,12 +70,11 @@ bool parseCurseForge(const QString& zipPath, ZipArchive& zip, ModpackMeta& meta,
         const QString loaderId = loaders.at(primaryIdx).toObject().value(QStringLiteral("id")).toString();
         QString lErr;
         if (!parseLoaderId(loaderId, &meta.loaderType, &meta.loaderVersion, &lErr)) {
+            // 2026-12-17：不支持的加载器不能静默降级成纯原版安装（会把 Forge/Quilt 包
+            // 装成一个没有加载器的实例，模组全部无效却报导入成功）。直接拒绝并说明原因。
             qCWarning(logMod) << "[modpack][CF]" << lErr;
-            // 主流启动器 NotifyIncompatibleLoader：用户可选择“不安装并继续”。后端无交互，
-            // 记录告警并继续（纯原版兜底），最终结果中带警告。
-            meta.loaderType.clear();
-            meta.loaderVersion.clear();
-            meta.summary = lErr;  // 借 summary 携带警告（最终界面提示）
+            error = QStringLiteral("整合包使用了当前不支持的加载器（%1）：%2").arg(loaderId, lErr);
+            return false;
         }
     }
 
@@ -86,15 +85,22 @@ bool parseCurseForge(const QString& zipPath, ZipArchive& zip, ModpackMeta& meta,
         const QJsonObject f = val.toObject();
         const int projectId = f.value(QStringLiteral("projectID")).toInt(-1);
         const int fileId = f.value(QStringLiteral("fileID")).toInt(-1);
+        const bool requiredFile = f.value(QStringLiteral("required")).toBool(true);
         if (projectId <= 0 || fileId <= 0) {
-            qCWarning(logMod) << "[modpack][CF] 跳过缺少必要信息的条目:" << QString::fromUtf8(QJsonDocument(f).toJson(QJsonDocument::Compact));
+            // 必需模组缺 projectID/fileID：无法解析下载地址，跳过就会得到缺 mod 的实例。
+            // 2026-12-17：必需项缺失直接失败；只有可选文件才跳过并记警告。
+            qCWarning(logMod) << "[modpack][CF] 缺少必要信息的条目:" << QString::fromUtf8(QJsonDocument(f).toJson(QJsonDocument::Compact));
+            if (requiredFile) {
+                error = QStringLiteral("整合包清单中存在缺少 projectID/fileID 的必需文件，无法导入");
+                return false;
+            }
             continue;
         }
         ModpackRemoteFile rf;
         rf.source = QStringLiteral("curseforge");
         rf.projectId = projectId;
         rf.fileId = fileId;
-        rf.required = f.value(QStringLiteral("required")).toBool(true);
+        rf.required = requiredFile;
         rf.index = idx++;
         meta.files.append(rf);
     }
@@ -154,10 +160,8 @@ bool parseModrinth(const QString& zipPath, ZipArchive& zip, ModpackMeta& meta, Q
         QString lErr;
         if (!parseLoaderId(depKey + QLatin1Char('-') + ver, &meta.loaderType, &meta.loaderVersion, &lErr)) {
             qCWarning(logMod) << "[modpack][MR]" << lErr;
-            meta.loaderType.clear();
-            meta.loaderVersion.clear();
-            if (!meta.summary.isEmpty()) meta.summary += QStringLiteral("；");
-            meta.summary += lErr;
+            error = QStringLiteral("整合包使用了当前不支持的加载器（%1）：%2").arg(depKey, lErr);
+            return false;
         }
     }
 

@@ -2654,8 +2654,8 @@
     </message>
     <message>
         <location filename="../ui/pages/SetDownloadPane.qml" line="77"/>
-        <source>上限 24（下载引擎的硬上限）；第三方镜像并发过高会被限流</source>
-        <translation>Cap 24 (hard limit of the download engine); third-party mirrors throttle high concurrency.</translation>
+        <source>默认按 CPU 核数自动选择（64–192）；调低可限制同时连接数</source>
+        <translation>Auto-selects 64–192 based on CPU cores; lower it to limit simultaneous connections.</translation>
     </message>
     <message>
         <location filename="../ui/pages/SetDownloadPane.qml" line="101"/>
@@ -8764,8 +8764,8 @@
     </message>
     <message>
         <location filename="../ui/pages/VersionPage.qml" line="194"/>
-        <source>切换失败：这个文件夹不是有效的游戏目录</source>
-        <translation>Switch failed: this folder is not a valid game directory</translation>
+        <source>切换失败：文件夹不存在或无法访问</source>
+        <translation>Switch failed: the folder does not exist or cannot be accessed</translation>
     </message>
     <message>
         <location filename="../ui/pages/VersionPage.qml" line="197"/>
@@ -10644,6 +10644,39 @@ and any loader version of the same name goes with it. This cannot be undone.</tr
         <location filename="../ui/pages/VsToolsPane.qml" line="534"/>
         <source>已开始导出用户数据</source>
         <translation>User data export started</translation>
+    </message>
+</context>
+<context>
+    <name>UpdateChangelogDialog</name>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>本次更新内容</source>
+        <translation>What's new in this update</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>已更新到 %1，以下是这个版本带来的变化</source>
+        <translation>Updated to %1. Here's what changed in this version</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>更新完成，以下是这个版本带来的变化</source>
+        <translation>Update complete. Here's what changed in this version</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>滚动查看完整内容</source>
+        <translation>Scroll to see the full notes</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>更新已完成，感谢你的支持</source>
+        <translation>Update complete. Thanks for your support</translation>
+    </message>
+    <message>
+        <location filename="../ui/UpdateChangelogDialog.qml" line="1"/>
+        <source>我知道了</source>
+        <translation>Got it</translation>
     </message>
 </context>
 </TS>

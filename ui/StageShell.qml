@@ -1232,6 +1232,22 @@ Item {
         }
     }
 
+    // 更新后首次启动的「本次更新内容」弹窗（后端 updateChangelogAvailable → 渲染 Markdown）。
+    // 声明在协议门禁之前：门禁 z:1000 仍压住它，未同意协议前不会露在门禁上面。
+    UpdateChangelogDialog {
+        id: updateChangelogDialog
+        anchors.fill: parent
+        b: root.b
+    }
+
+    Connections {
+        target: root.b
+        ignoreUnknownSignals: true
+        function onUpdateChangelogAvailable(version, notes) {
+            updateChangelogDialog.show(version, notes)
+        }
+    }
+
     // 协议门禁：未同意前盖住整个界面（连侧栏和窗口按钮一起）。
     // 必须**最后声明**：同 z 时后声明者在上；上面那排窗口按钮 z:900，本层 z:1000 仍压住它。
     AgreementGate {

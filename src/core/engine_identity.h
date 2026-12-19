@@ -7,8 +7,7 @@
 //
 // 命名体系：上古神话（2026-08-01 定案）
 //   VersionDownloader   → 盘古    版本安装管线（开天辟地，从零组装世界）
-//   FileDownloader      → 夸父    通用批量文件下载（夸父逐日，极速追击）
-//   AssetDownloader     → 山海经  游戏资源专项下载（万物图鉴，收录万宝）
+//   SingleGetDownloader → 统一下载  唯一文件传输引擎（单队列、单 GET、原子落盘）
 //   ModDownloadEngine   → 精卫    批量模组小文件下载（衔微石填海，持恒投递）
 //   ModpackDownloader   → 女娲    整合包编排（抟土造人，捏合成完整世界）
 //   HttpClient          → 驿道    HTTP 传输底座（天下驿道，信息干线）
@@ -27,8 +26,7 @@ struct EngineIdentity {
 
 inline const EngineIdentity kEngineIdentities[] = {
     { "pangu",   "盘古",   "Minecraft 版本安装管线：编排版本 JSON、库文件与 assets 下载，从零组装出可启动版本" },
-    { "kuafu",   "夸父",   "通用批量文件下载引擎：并行分块加速、连接池、主机健康、限速、缓存命中与 SHA1 校验" },
-    { "shanhai", "山海经", "游戏资源（assets）专项下载：异步 SHA1 预检、异步 DNS、多镜像降级，资源宝库" },
+    { "tongyi",  "统一下载", "唯一文件传输引擎：单队列、每文件单 GET、增量 SHA-1、原子落盘、共享缓存与断连续传" },
     { "jingwei", "精卫",   "批量模组小文件下载：多源自降级、SHA1/大小校验、EMA 网速统计，海量微石批量投递" },
     { "nuwa",    "女娲",   "整合包编排：manifest 解析、CF/Modrinth API、文件清单与落盘路径、覆盖备份钩子" },
     { "yidao",   "驿道",   "HTTP 传输底座：全引擎共用的唯一网络通道（Qt6::Network）" },

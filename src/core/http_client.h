@@ -81,16 +81,22 @@ public:
         bool isActive() const;
     private:
         explicit DownloadHandle(QObject* parent = nullptr);
-        void addReply(QNetworkReply* r);
+        /// 返回 false = 句柄已取消（调用方必须自行收尾并回调 done(false)，不得等 finished）
+        bool addReply(QNetworkReply* r);
         void onReplyFinished(QNetworkReply* r);
         /// 只中止在途请求、**不置取消标记**（2026-11-20）：
         /// 分片失败降级整包重下时必须用这个，不能用 abort()——
         /// abort() 会置 m_aborted，而 finishAll 的降级条件与 startSingle 的取消短路
         /// 都以 m_aborted 判"用户取消"，一置就永远降不了级（旧实现正是这样成为死代码）。
         void abortInFlightReplies();
+        /// 退避等待中的重试（尚未发请求）：isActive() 在等待窗口内仍须为 true，
+        /// 否则外层看门狗会把「等重试」误判为任务已结束而撤掉兜底（2026-12-17）。
+        void addPending() { QMutexLocker lock(&m_mutex); ++m_pending; }
+        void removePending() { QMutexLocker lock(&m_mutex); if (m_pending > 0) --m_pending; }
         friend class HttpClient;
         QVector<QNetworkReply*> m_replies;
         mutable QMutex m_mutex;
+        int m_pending = 0;
         bool m_aborted = false;
     };
 

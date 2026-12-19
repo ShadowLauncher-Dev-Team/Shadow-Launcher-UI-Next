@@ -55,17 +55,21 @@ enum class DownloadSourcePolicy : int {
     AutoSwitch     = 2   // 自动 = 官方优先、镜像兜底（实测官方吞吐更高；与区域无关，见 source_policy.h）
 };
 
-/// 默认并发 = 16，上限 24（DOWNLOAD_CONTRACT §6/§7 的契约值）。
-/// 2026-11-18 曾按「核数×12，夹取 [32,192]」实测过吞吐（5173 文件 / 565.9MB 官方源：
-/// 128→21.5s、192→16.7s、256→16.4s），但 192 并发对镜像站不友好，且与 settings /
-/// 引擎三处夹取口径打架（2026-11-25 审计：界面显示 192、引擎实际 24）。
-/// 现在唯一真源是 kMaxDownloadConcurrency=24（settings_backend.h），此处只留默认值。
+/// MC 本体是「几千个小文件、耗时 ≈ 文件数 × 单请求延迟 ÷ 并发」的延迟主导负载。
+/// 2026-11-18 实测（5173 文件 / 565.9MB）128→21.5s、192→16.7s、256→16.4s；
+/// 2026-12-18 线上日志与冷装复测：并发被夹到 24 后，5464 个资源文件要跑 57.7~76.7s，
+/// 在途始终顶在 24、单请求仅 0.25~0.6s、零失败——瓶颈是人为的槽位上限，不是链路。
+/// 上限统一为 256，默认按核数×12 夹取 [64,192]；精卫（模组）仍固定 12 不跟此项。
+inline constexpr int kMaxDownloadConcurrency = 256;
+
 inline int defaultDownloadConcurrency() {
-    return 16;
+    const unsigned hw = std::thread::hardware_concurrency();
+    const int cores = hw > 0 ? static_cast<int>(hw) : 4;
+    return qBound(64, cores * 12, 192);
 }
 
 struct DownloadConfig {
-    int maxWorkers = defaultDownloadConcurrency();   // 默认 16；上限 24 由 settings/引擎统一夹取，精卫固定 12
+    int maxWorkers = defaultDownloadConcurrency();   // 核数×12 夹取 [64,192]；上限 256
     double speedLimitMB = -1;
     DownloadSourcePolicy fileSource = DownloadSourcePolicy::PreferOfficial;   // 全局 MC 下载策略
     DownloadSourcePolicy listSource = DownloadSourcePolicy::PreferOfficial;

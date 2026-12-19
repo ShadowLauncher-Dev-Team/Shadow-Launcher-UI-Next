@@ -290,11 +290,9 @@ void SettingsBackend::loadSettings()
     // 推翻它：镜像优先 105.7s vs 官方优先 16.7s，镜像慢 6 倍。
     m_fileDownloadSource = qBound(0, s.value(QStringLiteral("download/fileSource"), 2).toInt(), 2);
     m_listDownloadSource = qBound(0, s.value(QStringLiteral("download/listSource"), 2).toInt(), 2);
-    // 并发上限与引擎一致（审计 SET-01）：读注册表时就夹到 kMaxDownloadConcurrency。
-    // 这里原先是 512，于是历史值 192/512 会被原样读进内存 → 设置页显示 192/512，
-    // 而 VersionDownloader::setDownloadConfig 又夹到 24（version_downloader.cpp:192），
-    // 用户看到的并发数从来不是引擎真正用的那个。
-    m_maxDownloadThreads = qBound(1, s.value(QStringLiteral("download/threadLimit"), kMaxDownloadConcurrency).toInt(),
+    // 并发上界与引擎一致：都读 utils/types.h 的 kMaxDownloadConcurrency（256）。
+    // 历史值先夹进合法范围，再做一次「旧 24 硬上限」迁移（见下方 concurrencyUnclampV1）。
+    m_maxDownloadThreads = qBound(1, s.value(QStringLiteral("download/threadLimit"), defaultDownloadConcurrency()).toInt(),
                                   kMaxDownloadConcurrency);
     // 下载资源后是否自动跳到进度页：默认开（不写这个键的老配置仍走原行为）
     m_autoSwitchToProgress = s.value(QStringLiteral("download/autoSwitchToProgress"), true).toBool();
@@ -309,12 +307,10 @@ void SettingsBackend::loadSettings()
         const bool cn = RegionUtils::isChinaRegion();
         bool changed = false;
         if (m_fileDownloadSource == 1) { m_fileDownloadSource = 2; changed = true; }
-        // 16 = 旧默认，64 = 2026-11-18 上午那版默认，>24 = 512 上限时代留下的历史值（192/512）。
-        // 三者统一迁到上限本身。不再沿用 defaultDownloadConcurrency()：它仍是
-        // 「核数×12 夹取 [32,192]」（types.h:65-69，契约 S1 之前的取值），照抄会把 192
-        // 写回注册表并绕过上面的读时夹取，界面与引擎又分叉。
-        if (m_maxDownloadThreads == 16 || m_maxDownloadThreads == 64 || m_maxDownloadThreads > kMaxDownloadConcurrency) {
-            m_maxDownloadThreads = kMaxDownloadConcurrency; changed = true;
+        // 16 = 更早默认，64 = 2026-11-18 上午那版默认，24 = 旧版 24 硬上限的默认/顶格值。
+        // 都迁到当前自动推荐并发；原本就是 32/128/192 等用户保存值保持不变。
+        if (m_maxDownloadThreads == 16 || m_maxDownloadThreads == 24 || m_maxDownloadThreads == 64) {
+            m_maxDownloadThreads = defaultDownloadConcurrency(); changed = true;
         }
         s.setValue(QStringLiteral("download/fileSource"), m_fileDownloadSource);
         s.setValue(QStringLiteral("download/threadLimit"), m_maxDownloadThreads);
@@ -334,6 +330,22 @@ void SettingsBackend::loadSettings()
         s.setValue(QStringLiteral("download/regionPolicyV2"), true);
         qCInfo(logApp) << QStringLiteral("[设置] 下载策略沿用用户保存值 源策略=%1 并发=%2（v2 标记已写，不再覆盖）")
             .arg(m_fileDownloadSource).arg(m_maxDownloadThreads);
+    }
+    // ── 一次性迁移：解除 24 并发硬上限 ──
+    // v2.0.0/v2.0.1 把设置、引擎、滑块统一夹到 24，冷装几千个资源文件被卡成 58~77 秒。
+    // 只迁移「恰好是旧硬上限 24」的值（旧默认与旧滑块顶格都落在这里），
+    // 用户主动选过的 1..23 保留不动；新版本记住迁移标记，之后用户再调低也不会被覆盖。
+    if (!s.value(QStringLiteral("download/concurrencyUnclampV1"), false).toBool()) {
+        bool changed = false;
+        if (m_maxDownloadThreads == 24) {
+            m_maxDownloadThreads = defaultDownloadConcurrency();
+            changed = true;
+        }
+        s.setValue(QStringLiteral("download/threadLimit"), m_maxDownloadThreads);
+        s.setValue(QStringLiteral("download/concurrencyUnclampV1"), true);
+        if (changed) {
+            qCInfo(logApp) << QStringLiteral("[设置] 并发上限解除：旧值 24 → %1").arg(m_maxDownloadThreads);
+        }
     }
     {
         const double lim = s.value(QStringLiteral("download/speedLimitMB"), -1.0).toDouble();
@@ -2508,4 +2520,3 @@ void SettingsBackend::setAnimSpeed(qreal speed)
 }
 
 } // namespace ShadowLauncher
-

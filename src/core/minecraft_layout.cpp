@@ -154,22 +154,26 @@ MinecraftFolderInfo probeMinecraftFolder(const QString& root)
     info.versionIds = listVersionIds(info.root);
     info.totalVersionCount = info.versionIds.size();
 
-    // 有效性：必须存在 versions/ 且至少一个版本
+    // ── 有效性：目录存在即可作为游戏目录 ──
+    // 2026-12-06：不再要求 versions/ 下已有版本。用户可能需要把新建的空文件夹
+    // 加进来再往里装游戏；以前这里直接判 valid=false，切到空目录就报
+    // 「不是有效的游戏目录」，等于「想新建目录装游戏」这件事根本做不到。
+    // 仍然拒绝不存在 / 不是目录的路径（上面已提前 return）。
+    info.rootHasGameData = hasRootGameData(info.root);
+    info.layout = detectLayout(info.root, info.versionIds);
+    info.launcher = detectLauncherSource(info.root, info.versionIds);
+    info.valid = true;
+
     if (info.totalVersionCount == 0) {
-        info.notes.append(QStringLiteral("未发现可识别的版本（versions/ 下没有 .json/.jar）"));
+        info.notes.append(QStringLiteral("目录有效，但还没有安装任何版本（可直接安装到该目录）"));
         return info;
     }
 
-    info.rootHasGameData = hasRootGameData(info.root);
     info.isolatedVersionCount = 0;
     for (const QString& id : info.versionIds) {
         if (hasVersionGameData(info.root + QStringLiteral("/versions/") + id))
             ++info.isolatedVersionCount;
     }
-
-    info.layout = detectLayout(info.root, info.versionIds);
-    info.launcher = detectLauncherSource(info.root, info.versionIds);
-    info.valid = true;
 
     // 备注（QML 展示用）
     info.notes.append(QStringLiteral("识别为: ") + layoutDisplayName(info.layout));

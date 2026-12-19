@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2025-2026 影 / Shadow / xiaole1173
 #include "shadow_backend.h"
+#include "../utils/markdown_renderer.h"
 #include "../secrets.h"
 #include "../core/http_client.h"
 #include "../core/step_keys.h"
@@ -8,7 +9,6 @@
 #include "../core/cleanup_guard.h"
 #include <QTemporaryDir>
 #include "../core/source_policy.h"
-#include "../core/file_downloader.h"
 #include "../core/download_accept.h"
 #include "../core/step_pipeline.h"
 #include "../core/step_node.h"
@@ -5256,6 +5256,11 @@ bool ShadowBackend::validateBetaKey(const QString& key, QString* outError)
 // Update
 // ============================================================
 
+QString ShadowBackend::renderMarkdownHtml(const QString& markdown, const QVariantMap& palette) const
+{
+    return ShadowLauncher::MarkdownRenderer::toHtml(markdown, palette);
+}
+
 void ShadowBackend::checkChangelog()
 {
     QString updateDir = QCoreApplication::applicationDirPath()
@@ -5411,4 +5416,3 @@ int ShadowBackend::updateState() const
 }
 
 } // namespace ShadowLauncher
-

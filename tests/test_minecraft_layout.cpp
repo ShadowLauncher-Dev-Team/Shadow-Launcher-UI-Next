@@ -171,13 +171,24 @@ int main(int argc, char** argv)
     }
 
     // ════════════════════════════════════════════════════════════
-    // 6) 无效目录
+    // 6) 空目录：还没有装版本，但要能作为新游戏目录使用
     // ════════════════════════════════════════════════════════════
     {
-        const QString root = base + QStringLiteral("/notmc");
+        const QString root = base + QStringLiteral("/empty_new");
         mk(root);
         const auto info = probeMinecraftFolder(root);
-        fprintf(stderr, "\n[6] 无效目录\n");
+        fprintf(stderr, "\n[6] 空目录（新建游戏目录）\n");
+        CHECK(info.valid, "valid=true（空目录也能作为游戏目录）");
+        CHECK(info.totalVersionCount == 0, "版本数=0");
+        CHECK(info.layout == MinecraftLayout::Isolated, "空目录按隔离布局");
+        CHECK(!info.notes.isEmpty(), "有备注说明尚无版本");
+    }
+
+    // 6b) 不存在的目录才是无效
+    {
+        const QString root = base + QStringLiteral("/not_exists_dir");
+        const auto info = probeMinecraftFolder(root);
+        fprintf(stderr, "\n[6b] 不存在的目录\n");
         CHECK(!info.valid, "valid=false");
         CHECK(!info.notes.isEmpty(), "有备注");
     }
@@ -216,6 +227,7 @@ int main(int argc, char** argv)
         };
         fprintf(stderr, "\n[8] 真实目录探测（存在才跑）\n");
         for (const QString& p : real) {
+            if (p.trimmed().isEmpty()) continue;  // 未设置环境变量时不要探测空串（QDir("") 会落到当前目录）
             if (!QDir(p).exists()) {
                 fprintf(stderr, "  (跳过 %s)\n", p.toUtf8().constData());
                 continue;
@@ -236,10 +248,11 @@ int main(int argc, char** argv)
                 fprintf(stderr, "    - %s → %s\n", id.toUtf8().constData(),
                         gd.toUtf8().constData());
             }
-            // 真实目录应识别为版本隔离（当前两个样本均为隔离形态）
+            // 真实目录应认得出版本与布局（隔离/共享/混合都算识别成功；
+            // 具体形态取决于样本目录本身，不能在这里写死 isolated）。
             CHECK(info.valid, ("真实目录有效: " + p).toUtf8().constData());
-            CHECK(info.layout == MinecraftLayout::Isolated,
-                  ("真实目录=版本隔离: " + p).toUtf8().constData());
+            CHECK(info.layout != MinecraftLayout::Unknown,
+                  ("真实目录识别出布局: " + p).toUtf8().constData());
         }
     }
 

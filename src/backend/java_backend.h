@@ -4,7 +4,7 @@
 #include <QVariantList>
 #include <QNetworkAccessManager>
 
-namespace ShadowDownloader { class FileDownloader; }
+namespace ShadowLauncher { class SingleGetDownloader; }
 
 namespace ShadowLauncher {
 class JavaRuntimeInstaller;
@@ -142,7 +142,7 @@ private:
     QStringList parseDirListing(const QByteArray &html, bool filesOnly = false);
     QString m_baseUrl;
     QNetworkAccessManager *m_nam;
-    ShadowDownloader::FileDownloader *m_downloader = nullptr;
+    SingleGetDownloader *m_downloader = nullptr;
 
     bool m_versionsFetching = false;   // 版本列表请求在途（ensureVersionsLoaded 去重）
     QStringList m_versions;

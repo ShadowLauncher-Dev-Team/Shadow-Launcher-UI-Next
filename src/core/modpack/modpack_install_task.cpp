@@ -176,6 +176,7 @@ void ModpackInstallTask::start(const QString& zipPath, const QString& versionNam
 
     m_busy = true;
     m_cancel = false;
+    ++m_epoch;               // 新任务代次：旧线程/定时器/HTTP 回调的迟到回调自动失效
     m_phase = Phase::Idle;   // ⚠ 必须重置：任务对象复用，上次导入结束时为 Done，不重置会卡死在 tryFinalize 守卫
     m_packIcon = iconUrl;    // ⚠ 必须重置：上次导入的图标会残留到本次导入卡片/标记
     m_zipPath = zipPath;
@@ -230,51 +231,60 @@ void ModpackInstallTask::runParse()
     setCardStep(0, QStringLiteral("active"), 0);
     setProgress(kParseWeight * 0.2, tr("正在识别整合包格式…"), QFileInfo(m_zipPath).fileName());
 
-    QtConcurrent::run([this]() {
+    const quint64 epoch = m_epoch;
+    const QString zipPath = m_zipPath;
+    const QString userVersionName = m_userVersionName;
+    const QString packIcon = m_packIcon;
+
+    QtConcurrent::run([this, epoch, zipPath, userVersionName, packIcon]() {
         bool ok = false;
         QString error;
-
-        ModpackFormat fmt = ModpackParser::detectFormat(m_zipPath);
+        // 工作线程只写局部对象：旧实现在工作线程直接写 m_meta/m_targetName/m_versionDir，
+        // 任务被取消后立刻重新 start() 时，旧线程会把这些成员覆写成旧整合包的值。
+        ModpackMeta meta;
+        const ModpackFormat fmt = ModpackParser::detectFormat(zipPath);
         if (fmt == ModpackFormat::Unknown) {
             error = tr("无法识别整合包格式，请确认文件是有效的 CurseForge (.zip) 或 Modrinth (.mrpack) 压缩包");
-        } else if (!ModpackParser::parse(m_zipPath, fmt, m_meta, error)) {
+        } else if (!ModpackParser::parse(zipPath, fmt, meta, error)) {
             // error 已填充
         } else {
-            // 目标版本名：用户指定优先（下载 tab 输入），否则自动生成（净化 + 查重，主流启动器 ValidateFolderName 思路）
-            const QString base = m_userVersionName.isEmpty()
+            ok = true;
+        }
+
+        QMetaObject::invokeMethod(this, [this, ok, error, meta, epoch, userVersionName, packIcon]() {
+            if (epoch != m_epoch) return;   // 旧任务迟到回调
+            if (!ok) {
+                onParsed(false, error);
+                return;
+            }
+            m_meta = meta;
+            // 目标版本名：用户指定优先（下载 tab 输入），否则自动生成（净化 + 查重）
+            const QString base = userVersionName.isEmpty()
                 ? sanitizeVersionName(m_meta.name + QLatin1Char('-') + m_meta.versionId)
-                : sanitizeVersionName(m_userVersionName);
+                : sanitizeVersionName(userVersionName);
             m_targetName = findFreeVersionName(base);
             m_versionDir = m_gameDir + QStringLiteral("/versions/") + m_targetName;
             m_versionDirCreated = !QDir(m_versionDir).exists();
 
             // 整合包标记：版本目录一确定就尽早写入（而非等 completeImport），
             // 避免导入中途失败/卡死留下的版本目录识别不到 → 版本选择误走加载器图标
-            QDir().mkpath(m_versionDir);   // 解析阶段目录可能尚未创建，先建父目录
+            QDir().mkpath(m_versionDir);
             {
                 QFile marker(m_versionDir + QStringLiteral("/.shadow_modpack"));
                 if (marker.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
                     QJsonObject mo;
                     mo[QStringLiteral("name")] = m_meta.name;
-                    mo[QStringLiteral("icon")] = m_packIcon;
+                    mo[QStringLiteral("icon")] = packIcon;
                     marker.write(QJsonDocument(mo).toJson());
                     marker.close();
                 }
             }
-            // 2026-08-19：外部共享目录导入整合包 → 强制隔离（与下载/安装一致：
-            // 新装版本一律隔离，不污染共享根）。必须在本函数 getVersionGameDir
-            // 计算资源目录（下方）之前打标记，否则共享布局会返回根目录。
             if (m_iso && m_iso->isForeignFolder())
                 m_iso->markForeignIsolated(m_targetName);
-            // 图标本地化：有图标 URL 则后台拉取→解码(webp/PNG)→存版本目录（版本选择优先读本地）
-            if (!m_packIcon.isEmpty()) {
+            if (!packIcon.isEmpty()) {
                 QMetaObject::invokeMethod(this, &ModpackInstallTask::downloadPackIconToVersionDir,
                                           Qt::QueuedConnection);
             }
-
-            // 资源落盘目录：对齐项目现有目录规则（VersionIsolation::getVersionGameDir
-            // 方案 C：game/ 存在且非空 → game；否则版本根目录；隔离关闭 → 公共 gameDir）。
-            // 不硬编码迁移到 game 子文件夹——启动器读哪里，整合包就写哪里。
             if (m_iso) {
                 m_resourceDir = m_iso->getVersionGameDir(m_targetName);
                 if (m_resourceDir.isEmpty()) m_resourceDir = m_gameDir;
@@ -282,11 +292,7 @@ void ModpackInstallTask::runParse()
                 m_resourceDir = m_gameDir;
             }
             QDir().mkpath(m_resourceDir);
-            ok = true;
-        }
-
-        QMetaObject::invokeMethod(this, [this, ok, error]() {
-            onParsed(ok, error);
+            onParsed(true, error);
         }, Qt::QueuedConnection);
     });
 }
@@ -380,8 +386,10 @@ void ModpackInstallTask::runExtract()
 
     const QStringList dirs = m_meta.overrideDirs;
     const QString resourceDir = m_resourceDir;
-    const bool hasAny = std::any_of(dirs.begin(), dirs.end(),
-                                    [](const QString& d) { return !d.isEmpty(); });
+    const quint64 epoch = m_epoch;
+    // 2026-12-17：CF overrides="." 归一为空串，同样是一条有效的覆写指令（整包根目录）。
+    // 旧实现把空串当「没有覆写」直接跳过 → config/scripts 等根覆写整包没解压却报成功。
+    const bool hasAny = !dirs.isEmpty();
 
     if (!hasAny) {
         // 无覆写目录也要确保资源目录存在（后续模组下载落盘）
@@ -390,7 +398,7 @@ void ModpackInstallTask::runExtract()
         return;
     }
 
-    QtConcurrent::run([this, dirs, resourceDir]() {
+    QtConcurrent::run([this, dirs, resourceDir, epoch]() {
         ZipArchive zip;
         int totalExtracted = 0;
         bool fatal = false;
@@ -402,9 +410,8 @@ void ModpackInstallTask::runExtract()
         } else {
             for (const QString& dir : dirs) {
                 if (m_cancel) break;
-                if (dir.isEmpty()) continue;  // CF overrides="." 已归一为空 → 整包
-
-                const QString prefix = sanitizeRelPath(dir);
+                // 空串 = CF overrides="."（整包根）：extractPrefixTo("") 走 extractAll
+                const QString prefix = dir.isEmpty() ? QString() : sanitizeRelPath(dir);
                 const int n = zip.extractPrefixTo(
                     prefix, resourceDir, &m_cancel,
                     [this](int done, int total) {
@@ -481,7 +488,8 @@ void ModpackInstallTask::runExtract()
             }
         }
 
-        QMetaObject::invokeMethod(this, [this, fatal, fatalError, totalExtracted, javaNote]() {
+        QMetaObject::invokeMethod(this, [this, fatal, fatalError, totalExtracted, javaNote, epoch]() {
+            if (epoch != m_epoch) return;   // 旧任务迟到回调
             if (fatal) {
                 fail(fatalError);
                 return;
@@ -868,7 +876,9 @@ void ModpackInstallTask::onMcInstallFinished(bool ok)
         // ── 加载器失败（MC 已下载完成）：保留 MC + 模组成果，只重试加载器 ──
         if (loaderFailureRetryable()) {
             m_mcDone = false;   // 还原：MC+加载器路未最终完成，等重试后置 true
-            if (m_modsDone && m_loaderAutoRetryCount < 1) {
+            // 自动重试不再要求模组先下完：旧条件 m_modsDone 在模组还慢时直接跳过，
+            // m_mcDone=false 而 poll 已停 → 模组下完也等不到重试/终态，任务永久 busy。
+            if (m_loaderAutoRetryCount < 1) {
                 // 自动重试 1 次（网络抖动自动救回，模组/MC 不动）
                 ++m_loaderAutoRetryCount;
                 emit logLine(tr("加载器安装失败，正在自动重试（第 %1 次）…").arg(m_loaderAutoRetryCount));
@@ -896,14 +906,57 @@ void ModpackInstallTask::onMcInstallFinished(bool ok)
 
     syncMcSteps();   // 最后同步一次 MC 原子步骤（pipeline 已完成态）
 
-    // 纯原版 + 非预装：把 vanilla 版本目录改名为目标名
+    // 纯原版 + 非预装：把 vanilla 版本目录的 jar/json 归并到目标名目录。
+    // 2026-12-17：旧实现调 renameVersion(mcVersion→target)，但解析阶段已创建
+    // versions/<target>（marker + 已解压的 overrides），renameVersion 见目标存在直接 false
+    // → 纯原版整合包必失败。这里改为把装配好的 jar/json 移入既有目标目录。
     if (m_meta.loaderType.isEmpty() && !m_vanillaPreinstalled
         && !m_installedVanillaId.isEmpty() && m_installedVanillaId != m_targetName) {
-        emit logLine(tr("将版本 %1 重命名为 %2").arg(m_installedVanillaId, m_targetName));
-        if (!m_vb->renameVersion(m_installedVanillaId, m_targetName)) {
-            fail(tr("版本重命名失败: %1 → %2").arg(m_installedVanillaId, m_targetName));
+        emit logLine(tr("将版本 %1 归并到 %2").arg(m_installedVanillaId, m_targetName));
+        const QString srcDir = m_gameDir + QStringLiteral("/versions/") + m_installedVanillaId;
+        const QString srcJar = srcDir + QLatin1Char('/') + m_installedVanillaId + QLatin1String(".jar");
+        const QString srcJson = srcDir + QLatin1Char('/') + m_installedVanillaId + QLatin1String(".json");
+        const QString dstJar = m_versionDir + QLatin1Char('/') + m_targetName + QLatin1String(".jar");
+        const QString dstJson = m_versionDir + QLatin1Char('/') + m_targetName + QLatin1String(".json");
+        if (!QFileInfo::exists(srcJar) || QFileInfo::exists(srcJar) && QFileInfo(srcJar).size() <= 0
+            || !QFileInfo::exists(srcJson)) {
+            fail(tr("核心 JAR 或版本配置缺失，无法生成版本 %1").arg(m_targetName));
             return;
         }
+        QDir().mkpath(m_versionDir);
+        QFile::remove(dstJar);
+        bool moveOk = QFile::rename(srcJar, dstJar);
+        if (!moveOk) moveOk = QFile::copy(srcJar, dstJar) && QFile::remove(srcJar);
+        if (!moveOk) {
+            fail(tr("版本主文件归并失败: %1 → %2").arg(srcJar, dstJar));
+            return;
+        }
+        // JSON 同步移动并改写 id 为目标版本名
+        QFile jf(srcJson);
+        if (jf.open(QIODevice::ReadOnly)) {
+            QJsonDocument jdoc = QJsonDocument::fromJson(jf.readAll());
+            jf.close();
+            QJsonObject jo = jdoc.object();
+            jo[QStringLiteral("id")] = m_targetName;
+            QFile::remove(dstJson);
+            QFile wf(dstJson);
+            if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
+                wf.write(QJsonDocument(jo).toJson());
+                wf.close();
+                QFile::remove(srcJson);
+            } else {
+                fail(tr("版本配置写入失败: %1").arg(dstJson));
+                return;
+            }
+        } else {
+            fail(tr("无法读取版本配置: %1").arg(srcJson));
+            return;
+        }
+        QFile::remove(srcDir + QStringLiteral("/.download_progress.json"));
+        // 仅当源目录已空才删除，避免误删用户数据
+        QDir sd(srcDir);
+        if (sd.exists() && sd.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty())
+            QDir().rmdir(srcDir);
     }
 
     // 纯原版 + 预装：复制版本目录（含 game 子目录与 json id 改写），工作线程执行
@@ -970,7 +1023,8 @@ void ModpackInstallTask::onMcInstallFinished(bool ok)
             const QString jarPath = dst + QLatin1Char('/') + vanillaId + QLatin1String(".jar");
             if (QFileInfo::exists(jarPath))
                 QFile::rename(jarPath, dst + QLatin1Char('/') + targetName + QLatin1String(".jar"));
-        }).then(this, [this]() {
+        }).then(this, [this, epoch = m_epoch]() {
+            if (epoch != m_epoch) return;   // 旧任务迟到回调
             if (m_cancel) {
                 tryCancelFinish();
                 return;
@@ -1001,6 +1055,15 @@ void ModpackInstallTask::runFinalize()
         return;
     }
 
+    // 2026-12-17：带加载器的整合包绝不能用「纯原版 JSON 兜底」。那条兜底只在
+    // MC 部分提前发 installFinished 的竞态下被走到过：加载器 JSON/核心 JAR 还没写入，
+    // 兜底却写了一个 vanilla JSON 并报导入完成 → 版本缺加载器/缺核心 jar。
+    if (!m_meta.loaderType.isEmpty() || !m_meta.loaderVersion.isEmpty()) {
+        fail(tr("加载器版本配置未生成（%1），安装未完成，请重试")
+                 .arg(m_versionDir + QLatin1Char('/') + m_targetName + QLatin1String(".json")));
+        return;
+    }
+
     // 兜底：从 Mojang 清单取原版 JSON 改写 id（旧代码同思路，作为安全网保留）
     emit logLine(tr("未找到版本 JSON，尝试从原版清单补全…"));
     ensureVersionJsonFallback(0);
@@ -1008,6 +1071,11 @@ void ModpackInstallTask::runFinalize()
 
 void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
 {
+    const quint64 epoch = m_epoch;
+    if (!m_meta.loaderType.isEmpty() || !m_meta.loaderVersion.isEmpty()) {
+        fail(tr("加载器版本配置缺失，无法用原版配置替代（%1）").arg(m_targetName));
+        return;
+    }
     if (attempt > 2) {
         fail(tr("版本 JSON 缺失（%1），安装流程异常").arg(m_versionDir + QLatin1Char('/') + m_targetName + QLatin1String(".json")));
         return;
@@ -1034,7 +1102,8 @@ void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
 
     HttpClient& http = HttpClient::instance();
     http.get(QLatin1String(kManifestUrls[idx]),
-             [this, &http, mcVersion, jsonPath, targetName, attempt](int status, const QByteArray& body) {
+             [this, &http, mcVersion, jsonPath, targetName, attempt, epoch](int status, const QByteArray& body) {
+        if (epoch != m_epoch) return;   // 旧任务迟到回调
         Q_UNUSED(status);
         QJsonParseError perr;
         const QJsonDocument doc = QJsonDocument::fromJson(body, &perr);
@@ -1053,7 +1122,8 @@ void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
             ensureVersionJsonFallback(attempt + 1);
             return;
         }
-        http.get(versionUrl, [this, &http, jsonPath, targetName, attempt](int st2, const QByteArray& vbody) {
+        http.get(versionUrl, [this, &http, jsonPath, targetName, attempt, epoch](int st2, const QByteArray& vbody) {
+            if (epoch != m_epoch) return;
             Q_UNUSED(http);
             if (m_cancel) {
                 rollback();
@@ -1089,6 +1159,23 @@ void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
 void ModpackInstallTask::completeImport()
 {
     emit logLine(tr("[追踪] completeImport 进入"));
+    // 成功前最后一道闸：核心 JAR 必须已落到目标版本目录且非空。
+    // 缺失/空文件绝不能报「导入完成」——用户随后启动只会看到「核心 Jar 未找到」。
+    {
+        const QStringList jarCands = {
+            m_versionDir + QLatin1Char('/') + m_targetName + QLatin1String(".jar"),
+            m_versionDir + QLatin1Char('/') + m_meta.mcVersion + QLatin1String(".jar")
+        };
+        bool jarOk = false;
+        for (const QString& jar : jarCands) {
+            const QFileInfo fi(jar);
+            if (fi.exists() && fi.isFile() && fi.size() > 0) { jarOk = true; break; }
+        }
+        if (!jarOk) {
+            fail(tr("核心 JAR 缺失或为空，整合包安装未完成"));
+            return;
+        }
+    }
     // 注册到版本列表（QML 版本页立即可见，不再出现 versions 空白）
     if (m_vb) {
         m_vb->refreshInstalled();
@@ -1182,6 +1269,9 @@ void ModpackInstallTask::startLoaderRetry()
         onMcInstallFinished(ok);
     }, Qt::UniqueConnection);
     m_installingMc = true;
+    // 2026-12-17：失败分支已停掉 m_mcPollTimer，重试时必须重新启动轮询兜底，
+    // 否则第二次 installFinished 若再丢失就再也没有兜底（永久 busy）。
+    if (m_mcPollTimer) m_mcPollTimer->start();
     emit progressChanged(m_progress, tr("重新安装加载器…"), {});
     emit stepChanged(tr("重新安装加载器"));
     m_vb->retryVersionInstall(m_mcSessionId);
@@ -1235,8 +1325,11 @@ void ModpackInstallTask::cancel()
     // 立即回滚会与解压写盘并发竞态产生残留。
     // 统一兜底：任一路回调未触发（信号丢失/工作线程异常），5s 后强制收尾。
     emit logLine(tr("→ 等待全部任务停止后统一清理临时文件…"));
-    QTimer::singleShot(5000, this, [this]() {
-        if (!m_busy) return;
+    const quint64 cancelEpoch = m_epoch;
+    QTimer::singleShot(5000, this, [this, cancelEpoch]() {
+        // 2026-12-17：旧实现只判 m_busy —— 取消已收尾后 5s 内又开始新导入，
+        // 旧定时器会把新任务 rollback + finishCancelled 误杀。必须校验任务代次。
+        if (!m_busy || cancelEpoch != m_epoch || !m_cancel) return;
         emit logLine(tr("⚠ 取消兜底触发：强制清理（部分任务未响应）"));
         rollback();
         finishCancelled();

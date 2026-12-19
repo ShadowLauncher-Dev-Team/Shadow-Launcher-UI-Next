@@ -1070,7 +1070,9 @@ void ModpackDownloader::cancel()
     //   onEngineFileFinished 被 stopped() 守卫拦截不走正常清理路径，故在此补删）
     for (int i = 0; i < m_total; ++i) {
         if (!m_items[i].finished) {
-            if (!m_items[i].savePath.isEmpty())
+            // 覆盖安装：addFile 前就存在的目标文件属于用户旧文件，取消/失败绝不能删
+            // （与 onEngineFileFinished 的 m_preExisting 守卫保持一致）。
+            if (!m_items[i].savePath.isEmpty() && !m_preExisting.contains(m_items[i].savePath))
                 QFile::remove(m_items[i].savePath);
             m_items[i].finished = true;
             m_items[i].error = QStringLiteral("已取消");
