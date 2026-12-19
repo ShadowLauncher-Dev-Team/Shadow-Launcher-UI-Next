@@ -3,8 +3,8 @@
 //
 // ModDownloadEngine — 模组海量小文件专属下载引擎。
 //
-// 设计目标（与公共 FileDownloader 物理隔离）：
-//   - 只服务 mrpack / Curse 整合包模组批量下载；MC 本体/加载器/库文件仍走 FileDownloader。
+// 设计目标（与 MC 本体下载物理隔离）：
+//   - 只服务 mrpack / Curse 整合包模组批量下载；MC 本体/库文件走 SingleGetDownloader。
 //   - 引擎级共享 QNetworkAccessManager（连接池复用，PCL ThreadClient 语义）；
 //   - 全异步事件驱动（主线程调度，无 QThreadPool 阻塞事件循环 → 杜绝"线程卡死拖队列"）；
 //   - 每源快速失败 → 镜像降级官方 → 全部源单线程兜底一遍（SourcesOnce 式）→ 有限队列轮重试；
@@ -13,7 +13,7 @@
 //   - 独立 SpeedMeter：100ms 采样 + 30 条线性加权滑动窗口，停流自然滑落归零；
 //   - SHA1/大小校验 + Accept-Encoding: identity（防 gzip 导致哈希不符）。
 //
-// 对外契约与 FileDownloader 完全同构，ModpackDownloader 可直接替换使用，
+// 对外契约与通用下载器同构，ModpackDownloader 可直接替换使用，
 // 上层（DownloadQueueCard/取消/回滚/Overlay/步骤展示）零改动。
 
 #pragma once

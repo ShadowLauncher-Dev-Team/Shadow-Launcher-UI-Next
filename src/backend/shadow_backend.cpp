@@ -9,7 +9,6 @@
 #include "../core/cleanup_guard.h"
 #include <QTemporaryDir>
 #include "../core/source_policy.h"
-#include "../core/file_downloader.h"
 #include "../core/download_accept.h"
 #include "../core/step_pipeline.h"
 #include "../core/step_node.h"
@@ -5417,4 +5416,3 @@ int ShadowBackend::updateState() const
 }
 
 } // namespace ShadowLauncher
-

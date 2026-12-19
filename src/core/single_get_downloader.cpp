@@ -74,9 +74,7 @@ int retryAfterMs(QNetworkReply* reply)
 SingleGetDownloader::SingleGetDownloader(QObject* parent)
     : QObject(parent)
 {
-    m_prePool.setMaxThreadCount(8);
-    m_writePool.setMaxThreadCount(8);
-    m_cachePool.setMaxThreadCount(8);
+    m_workers.setMaxThreadCount(8);
     m_runClock.start();
     for (int i = 0; i < 4; ++i) {
         m_nam[i] = new QNetworkAccessManager(this);
@@ -99,10 +97,10 @@ SingleGetDownloader::SingleGetDownloader(QObject* parent)
         static qint64 s_lastLogMs = 0;   // 仅诊断节流；实例无关，避免每实例重置刷屏
         if (now - s_lastLogMs >= 5000) {
             s_lastLogMs = now;
-            qCInfo(logSingleGet) << QStringLiteral("进度 %1/%2 在途=%3 待发=%4 预检=%5 重试=%6 缓存写=%7 已下=%8MB 速度=%9MB/s")
+            qCInfo(logSingleGet) << QStringLiteral("进度 %1/%2 在途=%3 待发=%4 预检=%5 重试=%6 写入=%7 已下=%8MB 速度=%9MB/s")
                 .arg(m_completedFiles).arg(m_totalFiles).arg(m_inFlight.size())
                 .arg(m_pending.size()).arg(m_precheckPending).arg(m_retryPending)
-                .arg(m_cacheWritesPending).arg(m_downloadedBytes / 1048576.0, 0, 'f', 1)
+                .arg(m_writePending).arg(m_downloadedBytes / 1048576.0, 0, 'f', 1)
                 .arg(m_currentSpeedBps / 1048576.0, 0, 'f', 1);
         }
         emitProgress(false);
@@ -159,9 +157,7 @@ SingleGetDownloader::~SingleGetDownloader()
         m_pending.clear();
         if (m_abortToken) m_abortToken->storeRelaxed(1);
     }
-    m_prePool.waitForDone(5000);
-    m_writePool.waitForDone(5000);
-    m_cachePool.waitForDone(5000);
+    m_workers.waitForDone(5000);
 }
 
 void SingleGetDownloader::setMaxConcurrent(int n)
@@ -194,7 +190,7 @@ qint64 SingleGetDownloader::wallLimitMs(qint64 size) const
     return (size > 16LL * 1024 * 1024) ? 45000 : 20000;
 }
 
-void SingleGetDownloader::start(const QVector<Task>& tasks, bool holdFinish)
+void SingleGetDownloader::start(const QVector<Task>& tasks)
 {
     if (m_state == Running || m_state == Paused) {
         qCWarning(logSingleGet) << "start() ignored: engine already running";
@@ -204,7 +200,6 @@ void SingleGetDownloader::start(const QVector<Task>& tasks, bool holdFinish)
     ++m_runId;
     const quint64 runId = m_runId;
     m_state = Running;
-    m_items.clear();
     m_pending.clear();
     m_inFlight.clear();
     m_completedFiles = 0;
@@ -216,11 +211,9 @@ void SingleGetDownloader::start(const QVector<Task>& tasks, bool holdFinish)
     m_cacheBytes = 0;
     m_precheckPending = 0;
     m_retryPending = 0;
-    m_cacheWritesPending = 0;
     m_writePending = 0;
     m_abortToken = std::make_shared<QAtomicInt>(0);
     m_finishedEmitted = false;
-    m_holdFinish = holdFinish;
     m_failedFilesList.clear();
     m_currentSpeedBps = 0;
     m_lastSpeedBytes = 0;
@@ -232,7 +225,8 @@ void SingleGetDownloader::start(const QVector<Task>& tasks, bool holdFinish)
         m_limitLastRefillMs = m_runClock.elapsed();
     }
 
-    m_items.reserve(tasks.size());
+    QVector<std::shared_ptr<Item>> items;
+    items.reserve(tasks.size());
     for (const Task& t : tasks) {
         auto item = std::make_shared<Item>();
         item->task = t;
@@ -242,13 +236,12 @@ void SingleGetDownloader::start(const QVector<Task>& tasks, bool holdFinish)
             if (!s.isEmpty() && !unique.contains(s)) unique.append(s);
         }
         item->task.sources = unique;
-        m_items.append(item);
+        items.append(item);
         m_totalFiles++;
         if (t.size > 0) m_totalBytes += t.size;
     }
-    // 大文件先发（旧山海经实测经验：按 JSON 顺序会把几 MB 资源拖到尾部）。
-    // 这样 5~15MB 的 ogg/大对象在前面与其它下载并行，尾部只剩小文件。
-    std::stable_sort(m_items.begin(), m_items.end(),
+    // 大文件先发：避免 5~15MB 的资源/库落到尾部才排队。
+    std::stable_sort(items.begin(), items.end(),
                      [](const std::shared_ptr<Item>& a, const std::shared_ptr<Item>& b) {
                          return a->task.size > b->task.size;
                      });
@@ -260,58 +253,14 @@ void SingleGetDownloader::start(const QVector<Task>& tasks, bool holdFinish)
 
     m_progressTimer->start();
     m_watchdogTimer->start();
-    if (m_items.isEmpty()) {
+    if (items.isEmpty()) {
         checkAllFinished();
         return;
     }
-    for (const auto& item : m_items) {
+    for (const auto& item : items) {
         ++m_precheckPending;
         enqueuePrecheck(item, runId);
     }
-}
-
-void SingleGetDownloader::appendTasks(const QVector<Task>& tasks)
-{
-    if (tasks.isEmpty()) return;
-    if (m_state != Running && m_state != Paused) {
-        start(tasks);
-        return;
-    }
-    const quint64 runId = m_runId;
-    QVector<std::shared_ptr<Item>> added;
-    for (const Task& t : tasks) {
-        auto item = std::make_shared<Item>();
-        item->task = t;
-        item->task.sha1 = t.sha1.trimmed().toLower();
-        QStringList unique;
-        for (const QString& s : t.sources) {
-            if (!s.isEmpty() && !unique.contains(s)) unique.append(s);
-        }
-        item->task.sources = unique;
-        added.append(item);
-        m_totalFiles++;
-        if (t.size > 0) m_totalBytes += t.size;
-    }
-    std::stable_sort(added.begin(), added.end(),
-                     [](const std::shared_ptr<Item>& a, const std::shared_ptr<Item>& b) {
-                         return a->task.size > b->task.size;
-                     });
-    for (const auto& item : added) {
-        m_items.append(item);
-        ++m_precheckPending;
-        enqueuePrecheck(item, runId);
-    }
-    qCInfo(logSingleGet) << QStringLiteral("追加任务 %1 个（总 %2）").arg(tasks.size()).arg(m_totalFiles);
-    if (!m_progressTimer->isActive()) m_progressTimer->start();
-    if (!m_watchdogTimer->isActive()) m_watchdogTimer->start();
-    emitProgress(true);
-}
-
-void SingleGetDownloader::finishAppending()
-{
-    m_holdFinish = false;
-    if (m_state == Running) dispatch();
-    checkAllFinished();
 }
 
 void SingleGetDownloader::enqueuePrecheck(const std::shared_ptr<Item>& item, quint64 runId)
@@ -366,7 +315,7 @@ void SingleGetDownloader::enqueuePrecheck(const std::shared_ptr<Item>& item, qui
             }, Qt::QueuedConnection);
         }
     });
-    m_prePool.start(runnable);
+    m_workers.start(runnable);
 }
 
 void SingleGetDownloader::onPrecheckResult(const std::shared_ptr<Item>& item, bool hit,
@@ -556,7 +505,6 @@ void SingleGetDownloader::pumpThrottled(Flight* f)
         const QByteArray chunk = reply->read(maxRead);
         m_limitTokens -= chunk.size();
         processChunk(f, chunk);
-        if (f->ioFailed) return;
     }
     if (f->finishPending && reply->bytesAvailable() == 0)
         completeSuccess(f);
@@ -578,20 +526,11 @@ void SingleGetDownloader::onFinished(QNetworkReply* reply)
     }
 
     const QNetworkReply::NetworkError err = reply->error();
-    if (err != QNetworkReply::NoError || f->ioFailed) {
+    if (err != QNetworkReply::NoError) {
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        const QString why = f->ioFailed ? QStringLiteral("写入失败")
-            : QStringLiteral("%1(HTTP %2, %3B)").arg(reply->errorString()).arg(status).arg(f->received);
+        const QString why = QStringLiteral("%1(HTTP %2, %3B)").arg(reply->errorString()).arg(status).arg(f->received);
         qCInfo(logSingleGet) << "attempt failed" << f->item->task.name << why
                              << "src=" << f->item->mirrorIndex << "attempt=" << f->item->attempt;
-        if (f->ioFailed) {
-            auto item = f->item;
-            if (item->countedBytes > 0) { m_downloadedBytes -= item->countedBytes; item->countedBytes = 0; }
-            releaseFlight(f, true);
-            item->mirrorIndex = item->task.sources.size();
-            finishItemFailed(item, why);
-            return;
-        }
         const bool nextCandidate = (status == 404 || status == 403 || status == 400
                                     || status == 410 || status == 401 || status == 451)
             || (f->item->attempt + 1 >= kAttemptsPerSource);
@@ -617,14 +556,6 @@ void SingleGetDownloader::onFinished(QNetworkReply* reply)
         return;
     }
     processChunk(f, reply->readAll());
-    if (f->ioFailed) {
-        auto item = f->item;
-        if (item->countedBytes > 0) { m_downloadedBytes -= item->countedBytes; item->countedBytes = 0; }
-        releaseFlight(f, true);
-        item->mirrorIndex = item->task.sources.size();
-        finishItemFailed(item, QStringLiteral("写入失败"));
-        return;
-    }
     completeSuccess(f);
 }
 
@@ -666,13 +597,15 @@ void SingleGetDownloader::completeSuccess(Flight* f)
     // 原子改名都在 worker 线程；主线程立刻释放连接槽继续下一个请求。
     QByteArray payload = std::move(f->data);
     const QString savePath = item->task.savePath;
+    const QString cacheDir = m_contentCacheDir;
+    const QString sha = QString::fromLatin1(expectedSha1);
     const quint64 runId = m_runId;
     auto abortToken = m_abortToken;
     releaseFlight(f, true);
     ++m_writePending;
     QPointer<SingleGetDownloader> self(this);
-    m_writePool.start(new SingleGetFunctionRunnable(
-        [self, item, payload = std::move(payload), savePath, url, runId, abortToken]() {
+    m_workers.start(new SingleGetFunctionRunnable(
+        [self, item, payload = std::move(payload), savePath, cacheDir, sha, url, runId, abortToken]() {
         bool ok = false;
         if (abortToken && abortToken->loadRelaxed() == 0) {
             const QString parent = QFileInfo(savePath).absolutePath();
@@ -687,6 +620,8 @@ void SingleGetDownloader::completeSuccess(Flight* f)
                 }
             }
         }
+        if (ok && !cacheDir.isEmpty() && !sha.isEmpty())
+            ContentCache::store(cacheDir, sha, savePath);
         if (!self) return;
         QMetaObject::invokeMethod(self, [self, item, ok, url, runId]() {
             if (self) self->onWriteFinished(item, ok, url, runId);
@@ -714,22 +649,6 @@ void SingleGetDownloader::onWriteFinished(const std::shared_ptr<Item>& item, boo
 
     emit fileProgress(url, name, sz, item->task.size > 0 ? item->task.size : sz, savePath);
     emit fileFinished(savePath, true);
-
-    if (!m_contentCacheDir.isEmpty() && !item->task.sha1.isEmpty()) {
-        ++m_cacheWritesPending;
-        const QString cacheDir = m_contentCacheDir;
-        const QString sha = QString::fromLatin1(item->task.sha1);
-        QPointer<SingleGetDownloader> self(this);
-        m_cachePool.start(new SingleGetFunctionRunnable([self, cacheDir, sha, savePath, runId]() {
-            ContentCache::store(cacheDir, sha, savePath);
-            if (!self) return;
-            QMetaObject::invokeMethod(self, [self, runId]() {
-                if (!self || runId != self->m_runId) return;
-                if (self->m_cacheWritesPending > 0) --self->m_cacheWritesPending;
-                self->checkAllFinished();
-            }, Qt::QueuedConnection);
-        }));
-    }
 
     emitProgress(true);
     dispatch();
@@ -884,7 +803,6 @@ void SingleGetDownloader::cancel()
     m_pending.clear();
     m_precheckPending = 0;
     m_retryPending = 0;
-    m_cacheWritesPending = 0;
     m_writePending = 0;
     m_currentSpeedBps = 0;
     qCInfo(logSingleGet) << "cancelled";
@@ -898,10 +816,9 @@ void SingleGetDownloader::cancel()
 void SingleGetDownloader::checkAllFinished()
 {
     if (m_finishedEmitted) return;
-    if (m_holdFinish) return;
     if (m_state != Running) return;
     if (m_precheckPending > 0 || !m_pending.isEmpty() || !m_inFlight.isEmpty()
-        || m_retryPending > 0 || m_cacheWritesPending > 0 || m_writePending > 0) return;
+        || m_retryPending > 0 || m_writePending > 0) return;
     if (m_completedFiles + m_failedFiles < m_totalFiles) return;
 
     m_finishedEmitted = true;

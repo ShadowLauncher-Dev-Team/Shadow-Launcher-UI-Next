@@ -1,5 +1,5 @@
 #include "java_backend.h"
-#include "core/file_downloader.h"
+#include "core/single_get_downloader.h"
 #include "core/java_runtime_installer.h"
 #include "utils/logger.h"
 #include <QNetworkReply>
@@ -9,8 +9,6 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QCoreApplication>
-
-using namespace ShadowDownloader;
 
 namespace ShadowLauncher {
 
@@ -349,23 +347,23 @@ void JavaBackend::downloadJavaFileTo(const QString &filename, const QString &out
         m_downloader = nullptr;
     }
 
-    m_downloader = new FileDownloader(this);
-    m_downloader->setMaxThreads(1);  // 单线程下载，根本解决多线程 Range 分裂文件损坏问题
+    m_downloader = new SingleGetDownloader(this);
+    m_downloader->setMaxConcurrent(1);
 
-    connect(m_downloader, &FileDownloader::progressChanged, this,
+    connect(m_downloader, &SingleGetDownloader::progressChanged, this,
             [this](int, int, qint64 dl, qint64 total) {
-                double speed = m_downloader->currentSpeedMBps();
+                double speed = m_downloader->currentSpeedBps() / 1048576.0;
                 // 进度计数可能短暂超过总量，cap 到 100 防止进度条爆掉
                 int pct = total > 0 ? qMin(100, (int)(dl * 100 / total)) : 0;
                 emit downloadProgress(pct, dl, total, speed);
             });
 
-    connect(m_downloader, &FileDownloader::fileFinished, this,
+    connect(m_downloader, &SingleGetDownloader::fileFinished, this,
         [this](const QString &path, bool ok) {
             emit downloadFinished(ok, path);
         });
 
-    connect(m_downloader, &FileDownloader::logMessage, this,
+    connect(m_downloader, &SingleGetDownloader::logMessage, this,
         [this](const QString &msg) {
             emit logMessage(msg);
         });
@@ -373,8 +371,12 @@ void JavaBackend::downloadJavaFileTo(const QString &filename, const QString &out
     QDir().mkpath(outDir);
     QFile::remove(outPath);
 
-    m_downloader->addFile(outPath, filename, {url}, expectedSize, QByteArray());
-    m_downloader->start();
+    SingleGetDownloader::Task task;
+    task.name = filename;
+    task.savePath = outPath;
+    task.sources = {url};
+    task.size = expectedSize;
+    m_downloader->start({task});
 
     emit logMessage(QString("开始下载: %1").arg(filename));
 }
@@ -433,21 +435,26 @@ void JavaBackend::downloadJavaFileToPath(const QString& url, const QString& save
         m_downloader->deleteLater();
         m_downloader = nullptr;
     }
-    m_downloader = new FileDownloader(this);
-    m_downloader->setMaxThreads(1);
-    connect(m_downloader, &FileDownloader::progressChanged, this,
+    m_downloader = new SingleGetDownloader(this);
+    m_downloader->setMaxConcurrent(1);
+    connect(m_downloader, &SingleGetDownloader::progressChanged, this,
             [this](int, int, qint64 dl, qint64 total) {
                 const int pct = total > 0 ? qMin(100, static_cast<int>(dl * 100 / total)) : 0;
-                emit downloadProgress(pct, dl, total, m_downloader->currentSpeedMBps());
+                emit downloadProgress(pct, dl, total, m_downloader->currentSpeedBps() / 1048576.0);
             });
-    connect(m_downloader, &FileDownloader::fileFinished, this,
+    connect(m_downloader, &SingleGetDownloader::fileFinished, this,
             [this](const QString& path, bool ok) { emit downloadFinished(ok, path); });
-    connect(m_downloader, &FileDownloader::logMessage, this,
+    connect(m_downloader, &SingleGetDownloader::logMessage, this,
             [this](const QString& msg) { emit logMessage(msg); });
 
     qCInfo(logJava) << QStringLiteral("Java页保存文件 url=%1 目标=%2").arg(url, savePath);
-    m_downloader->addFile(savePath, QFileInfo(savePath).fileName(), {url}, expectedSize, QByteArray());
-    m_downloader->start();
+    QFile::remove(savePath);
+    SingleGetDownloader::Task task;
+    task.name = QFileInfo(savePath).fileName();
+    task.savePath = savePath;
+    task.sources = {url};
+    task.size = expectedSize;
+    m_downloader->start({task});
 }
 
 QVariantList JavaBackend::javaCacheRuntimes() const

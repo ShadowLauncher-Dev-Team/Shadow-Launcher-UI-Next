@@ -2,16 +2,12 @@
 // Copyright (C) 2025-2026 影 / Shadow / xiaole1173
 // Shadow Launcher — VersionDownloader
 // Minecraft version installation pipeline: client.jar + libraries + assets.
-// Uses FileDownloader (批量库文件/版本文件) + AssetDownloader (assets 专项) for concurrent
-// multi-file downloads and HttpClient for single-file asset index retrieval.
+// 单一下载引擎 SingleGetDownloader：统一队列 + 单 GET + 原子落盘 + 共享 SHA-1 缓存。
 
 #include "version_downloader.h"
 #include "source_policy.h"
 #include "cleanup_guard.h"
-#include "../utils/content_cache.h"
 #include "engine_identity.h"
-#include "file_downloader.h"
-#include "asset_downloader.h"
 #include "http_client.h"
 #include "../utils/logger.h"
 
@@ -23,32 +19,17 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QCryptographicHash>
-#include <QEventLoop>
 #include <QUrl>
 #include <QNetworkRequest>
-#include <QtConcurrent>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QTimer>
 #include <QAtomicInt>
-#include <QSet>
 #include <QUrl>
 
 namespace ShadowLauncher {
 
 namespace {
-
-bool unifiedMcDownloaderEnabled()
-{
-    static const bool enabled = []() {
-        const QByteArray v = qgetenv("SHADOW_MC_UNIFIED_DOWNLOADER").trimmed().toLower();
-        if (v == "1" || v == "true" || v == "on") return true;
-        if (v == "0" || v == "false" || v == "off" || v == "legacy") return false;
-        // 阶段 3：统一单 GET 引擎默认启用；SHADOW_MC_UNIFIED_DOWNLOADER=0/legacy 可回退旧引擎。
-        return true;
-    }();
-    return enabled;
-}
 
 bool isOfficialSourceUrl(const QString& url)
 {
@@ -141,103 +122,24 @@ QVector<MirrorSource> MirrorSource::allMirrors()
 
 VersionDownloader::VersionDownloader(QObject* parent)
     : QObject(parent)
-    , m_mirror(MirrorSource::bmclapi())  // BMCLAPI优先
+    , m_mirror(MirrorSource::bmclapi())
     , m_minecraftDir(QDir::homePath() + QStringLiteral("/.shadow/minecraft"))
 {
     m_downloadCfg.maxWorkers = m_maxWorkers;
-    m_downloader = new ShadowDownloader::FileDownloader(this);
-    m_downloader->setMaxThreads(m_maxWorkers);
-    m_downloader->setSpeedLimitMB(m_downloadCfg.speedLimitMB);
-
-    // Forward progress signals
-    connect(m_downloader, &ShadowDownloader::FileDownloader::progressChanged,
-            this, [this](int completed, int total, qint64 dlBytes, qint64 totBytes) {
-        // ── 两个下载器聚合（修复 db 跳变）──
-        // 旧代码只写夸父自身的值 → 与山海经发射点（写两者之和）交替覆盖 →
-        // 上层 netDb 差分被污染：缓存命中爆发时（山海经几百 MB 瞬间累加）+
-        // 紧邻夸父 100ms tick → 瞬时速度飙到 G/s。两个发射点都写"当前两者之和"
-        // → db 单调递增，差分稳定。
-        const int assetCompleted = m_assetDownloader ? m_assetDownloader->completedFiles() : 0;
-        const int assetTotal     = m_assetDownloader ? m_assetDownloader->totalFiles() : 0;
-        const qint64 assetBytes  = m_assetDownloader ? m_assetDownloader->downloadedBytes() : 0;
-        const qint64 assetTotB   = m_assetDownloader ? m_assetDownloader->totalBytes() : 0;
-        publishProgress(completed + assetCompleted, total + assetTotal,
-                        dlBytes + assetBytes, totBytes + assetTotB);
-    });
-
-    connect(m_downloader, &ShadowDownloader::FileDownloader::logMessage,
-            this, &VersionDownloader::logMessage);
-
-    connect(m_downloader, &ShadowDownloader::FileDownloader::fileProgress,
-            this, [this](const QString& url, const QString& fileName, qint64 rx, qint64 total, const QString& savePath) {
-        emit fileProgress(url, fileName, rx, total, savePath);
-    });
-
-    connect(m_downloader, &ShadowDownloader::FileDownloader::allFinished,
-            this, &VersionDownloader::onAllFinishedV2,
-            Qt::QueuedConnection);
-
-    // ── Asset-dedicated downloader v2 (4× HTTP/1.1 QNAMs, adaptive concurrency) ──
-    m_assetDownloader = new AssetDownloader(this);
-    m_assetDownloader->setMaxConcurrent(m_maxWorkers);
-    if (m_downloadCfg.speedLimitMB > 0)
-        m_assetDownloader->setSpeedLimitMB(m_downloadCfg.speedLimitMB);
-
-    connect(m_assetDownloader, &AssetDownloader::progressChanged,
-            this, [this](int completed, int total, qint64 dlBytes, qint64 totBytes) {
-        int libTotal = m_downloader ? m_downloader->totalFiles() : 0;
-        int libCompleted = m_downloader ? m_downloader->completedFiles() : 0;
-        const qint64 libBytes = m_downloader ? m_downloader->downloadedBytes() : 0;
-        const qint64 libTotalBytes = m_downloader ? m_downloader->totalBytes() : 0;
-        publishProgress(libCompleted + completed, libTotal + total,
-                        libBytes + dlBytes, libTotalBytes + totBytes);
-    });
-
-    connect(m_assetDownloader, &AssetDownloader::logMessage,
-            this, &VersionDownloader::logMessage);
-
-    // Forward per-file progress so VersionBackend::updateDownloadFile can
-    // track per-category done bytes (cat = fileCategory(savePath)) and speed.
-    connect(m_assetDownloader, &AssetDownloader::fileProgress,
-            this, &VersionDownloader::fileProgress);
-
-    connect(m_assetDownloader, &AssetDownloader::allFinished,
-            this, [this](bool success, int failedCount, const QStringList& failedFiles) {
-        m_assetTasksDone = true;
-        if (failedCount > 0) {
-            emit logMessage(QStringLiteral("[盘古] %1 个文件下载失败").arg(failedCount));
-            emit downloadFailedFiles(failedFiles);
-        }
-        checkBothDownloadersDone();
-    });
-
-    // ── 统一单 GET 下载器（阶段 1/2：默认由环境变量开关控制；阶段 3 切默认）──
     m_singleDownloader = new SingleGetDownloader(this);
     m_singleDownloader->setMaxConcurrent(m_maxWorkers);
-    m_singleDownloader->setSpeedLimitMB(m_downloadCfg.speedLimitMB > 0 ? m_downloadCfg.speedLimitMB : 0.0);
+    m_singleDownloader->setSpeedLimitMB(m_downloadCfg.speedLimitMB);
     connect(m_singleDownloader, &SingleGetDownloader::progressChanged,
-            this, [this](int completed, int total, qint64 bytes, qint64 totalBytes) {
-        if (m_useUnifiedRun) publishProgress(completed, total, bytes, totalBytes);
-    });
+            this, &VersionDownloader::publishProgress);
     connect(m_singleDownloader, &SingleGetDownloader::fileProgress,
-            this, [this](const QString& url, const QString& fileName, qint64 received,
-                         qint64 total, const QString& savePath) {
-        if (m_useUnifiedRun) emit fileProgress(url, fileName, received, total, savePath);
-    });
+            this, &VersionDownloader::fileProgress);
     connect(m_singleDownloader, &SingleGetDownloader::logMessage,
-            this, [this](const QString& msg) {
-        if (m_useUnifiedRun) emit logMessage(msg);
-    });
+            this, &VersionDownloader::logMessage);
     connect(m_singleDownloader, &SingleGetDownloader::allFinished,
-            this, [this](bool success, int failedCount, const QStringList& failedFiles) {
-        onUnifiedFinished(success, failedCount, failedFiles);
-    });
+            this, &VersionDownloader::onUnifiedFinished);
 }
 
-VersionDownloader::~VersionDownloader()
-{
-    // FileDownloader / AssetDownloader 均为 QObject child; auto-deleted
-}
+VersionDownloader::~VersionDownloader() = default;
 
 // ═══════════════════════════════════════════════════════════
 // Configuration
@@ -251,50 +153,27 @@ void VersionDownloader::setMirror(const MirrorSource& mirror)
 void VersionDownloader::setMinecraftDir(const QString& dir)
 {
     m_minecraftDir = dir;
-    // FileDownloader needs the working dir to compute cache fallback paths
-    if (m_downloader) m_downloader->setMinecraftDir(dir);
-    // 山海经 fallback 相对路径推导需要工作目录（2026-08-05）
-    if (m_assetDownloader) m_assetDownloader->setMinecraftDir(dir);
-    if (m_singleDownloader) m_singleDownloader->setMinecraftDir(dir);
+    m_singleDownloader->setMinecraftDir(dir);
 }
 
 void VersionDownloader::setCacheFallbackDir(const QString& dir)
 {
     m_cacheFallbackDir = dir;
-    if (m_downloader) m_downloader->setCacheFallbackDir(dir);
-    if (m_assetDownloader) m_assetDownloader->setFallbackCacheDir(dir);
-    if (m_singleDownloader) m_singleDownloader->setFallbackCacheDir(dir);
+    m_singleDownloader->setFallbackCacheDir(dir);
 }
 
 void VersionDownloader::setContentCacheDir(const QString& dir)
 {
     m_contentCacheDir = dir;
-    if (m_downloader) m_downloader->setContentCacheDir(dir);
-    if (m_assetDownloader) m_assetDownloader->setContentCacheDir(dir);
-    if (m_singleDownloader) m_singleDownloader->setContentCacheDir(dir);
+    m_singleDownloader->setContentCacheDir(dir);
 }
 
 void VersionDownloader::setDownloadConfig(const DownloadConfig& config)
 {
     m_downloadCfg = config;
-    // 2026-12-18：上限从 24 恢复到 256。MC 本体是「几千个小文件、延迟主导」的负载：
-    // 24 路在途时实测 5464 个资源文件跑了 57.7 秒（24 / 单请求 267ms ≈ 90 文件/秒），
-    // 主线程占比 <5%、零失败、请求均 0.25~0.6 秒 —— 瓶颈是人为的 24 槽上限，不是带宽或源。
-    // 与 utils/types.h 的 kMaxDownloadConcurrency 保持一致（单一上限 256）。
     m_maxWorkers = qBound(1, config.maxWorkers, kMaxDownloadConcurrency);
-    if (m_downloader) {
-        m_downloader->setMaxThreads(m_maxWorkers);
-        m_downloader->setSpeedLimitMB(config.speedLimitMB);
-    }
-    if (m_assetDownloader) {
-        m_assetDownloader->setMaxConcurrent(m_maxWorkers);
-        if (config.speedLimitMB > 0)
-            m_assetDownloader->setSpeedLimitMB(config.speedLimitMB);
-    }
-    if (m_singleDownloader) {
-        m_singleDownloader->setMaxConcurrent(m_maxWorkers);
-        m_singleDownloader->setSpeedLimitMB(config.speedLimitMB > 0 ? config.speedLimitMB : 0.0);
-    }
+    m_singleDownloader->setMaxConcurrent(m_maxWorkers);
+    m_singleDownloader->setSpeedLimitMB(config.speedLimitMB > 0 ? config.speedLimitMB : 0.0);
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -310,12 +189,9 @@ void VersionDownloader::downloadVersion(const QJsonObject& versionJson,
     }
 
     m_state = Running;
-    ++m_generation;
-    const quint64 gen = m_generation;
     m_currentVersionId = versionId;
     m_currentVersionJson = versionJson;
     m_assetObjects.clear();
-    m_taskDestPaths.clear();
     m_fileCategory.clear();
 
     m_completedFiles.storeRelaxed(0);
@@ -366,362 +242,17 @@ void VersionDownloader::downloadVersion(const QJsonObject& versionJson,
         emit logMessage(QStringLiteral("[盘古] [警告] 无法保存版本清单: %1").arg(jsonPath));
     }
 
-    // ── 统一单 GET 路径（默认关闭，环境变量 SHADOW_MC_UNIFIED_DOWNLOADER=1 启用）──
-    m_useUnifiedRun = unifiedMcDownloaderEnabled();
-    if (m_useUnifiedRun) {
-        startUnifiedDownload(versionJson, versionId);
-        return;
-    }
-    emit logMessage(QStringLiteral("[盘古] 文件传输引擎=旧双引擎（夸父/山海经；SHADOW_MC_UNIFIED_DOWNLOADER=0 回退）"));
-
-    // --- Step 2-4: assets index 双源竞速（与版本 JSON 同款）---
-    // 并行化：libs/jar 不依赖 index → 阶段 A 立即启动夸父；
-    // index 完成后阶段 B 启动山海经补 assets（旧结构是 index 下完才统一启动两个引擎）。
-    QJsonObject assetIdx = versionJson.value(QStringLiteral("assetIndex")).toObject();
-
-    // ── 阶段 A：libs/jar 立即启动（assetObjects 空 → collectTasks 只产出 libs/jar）──
-    // 2026-08-04：缓存预检（读盘 SHA1）移后台线程——几百个库文件全量读盘 hash
-    // 会在主线程卡 UI（点击开始下载的卡顿主因）。collectTasks 仍主线程（纯 JSON
-    // 遍历，快）；addFile 排队 + start 在主线程，但 addFile 不再重复读盘。
-    {
-        m_assetObjects.clear();
-        QVector<DownloadTask> libTasks;
-        collectTasks(versionJson, versionId, m_assetObjects, libTasks);
-        m_totalFiles.storeRelaxed(libTasks.size());
-        qint64 totalEstimate = 0;
-        for (const auto& t : libTasks) totalEstimate += t.totalBytes;
-        m_totalBytes.storeRelaxed(totalEstimate);
-
-        const bool preferOfficial = (m_downloadCfg.fileSource == DownloadSourcePolicy::PreferOfficial ||
-                                     m_downloadCfg.fileSource == DownloadSourcePolicy::AutoSwitch);
-
-        // ── 后台预检缓存：读盘 SHA1 在 worker 线程，命中者 notifyCacheHit 计入完成 ──
-        // 结果经 invokeMethod 回主线程，避免跨线程调 QObject/emit
-        struct LibPrecheck {
-            QString savePath;
-            QString name;
-            QStringList sources;
-            qint64 totalBytes;
-            QByteArray sha1;
-        };
-        QVector<LibPrecheck> prechecks;
-        for (const auto& t : libTasks) {
-            const int cat = m_fileCategory.value(t.savePath, -1);
-            if (cat == 2) continue;   // 防御：空 assetObjects 不应有 assets 任务
-            LibPrecheck p;
-            p.savePath = t.savePath;
-            p.name = t.name;
-            p.totalBytes = t.totalBytes;
-            p.sha1 = t.sha1.toUtf8();
-            if (preferOfficial) {
-                // 严格分组：官方源全部在前（组内按 t.url/mirrors 顺序），
-                // 镜像源全部在后——下载器按“首选组内哈希分流”需要组连续。
-                // t.url 若为官方并入官方组，否则并入镜像组。
-                bool mojangAdded = false;
-                for (const auto& m : t.mirrors) {
-                    if (!mojangAdded && (m.contains("mojang.com") || m.contains("minecraft.net"))) {
-                        p.sources.append(m); mojangAdded = true;
-                    }
-                }
-                if (t.url.contains("mojang.com") || t.url.contains("minecraft.net")) {
-                    if (!mojangAdded) {
-                        p.sources.append(t.url);
-                    } else if (!p.sources.contains(t.url)) {
-                        p.sources.append(t.url);
-                    }
-                }
-                for (const auto& m : t.mirrors) {
-                    if (!m.contains("mojang.com") && !m.contains("minecraft.net"))
-                        p.sources.append(m);
-                }
-                if (!t.url.contains("mojang.com") && !t.url.contains("minecraft.net"))
-                    p.sources.append(t.url);
-            } else {
-                // PreferMirror：严格分组——镜像源全部在前（含 t.url 若镜像），
-                // 官方源全部在后（组连续，供下载器“首选组内哈希分流”）
-                const bool urlIsOfficial = t.url.contains("mojang.com") || t.url.contains("minecraft.net");
-                if (!urlIsOfficial)
-                    p.sources.append(t.url);
-                for (const auto& m : t.mirrors) {
-                    if (!m.contains("mojang.com") && !m.contains("minecraft.net")
-                        && !p.sources.contains(m))
-                        p.sources.append(m);
-                }
-                if (urlIsOfficial && !p.sources.contains(t.url))
-                    p.sources.append(t.url);
-                for (const auto& m : t.mirrors) {
-                    if ((m.contains("mojang.com") || m.contains("minecraft.net"))
-                        && !p.sources.contains(m))
-                        p.sources.append(m);
-                }
-            }
-            prechecks.append(p);
-        }
-        const bool hasLibTasks = !prechecks.isEmpty();
-        const QString contentCacheDir = m_contentCacheDir;
-
-        QtConcurrent::run([this, prechecks, hasLibTasks, gen, contentCacheDir]() {
-            // worker 线程：逐个读盘 SHA1 判定缓存命中（不碰任何 QObject 成员）
-            QVector<LibPrecheck> toDownload;
-            QVector<QPair<QString, qint64>> cacheHits;   // (path, size)
-            // 大小降序：大文件先下（前期吃满带宽），小文件后批量收尾
-            // —— 避免 JSON 顺序导致的小文件集中在后期、每文件 TLS 建连开销
-            //    使后期速度暴跌（用户实测：下载支持库后期 <1MB/s）
-            QVector<LibPrecheck> sorted = prechecks;
-            std::sort(sorted.begin(), sorted.end(),
-                      [](const LibPrecheck& a, const LibPrecheck& b) {
-                          return a.totalBytes > b.totalBytes;
-                      });
-            for (const auto& p : sorted) {
-                bool hit = false;
-                if (!p.sha1.isEmpty()) {
-                    QFileInfo fi(p.savePath);
-                    if (fi.exists() && fi.size() > 0) {
-                        QFile f(p.savePath);
-                        if (f.open(QIODevice::ReadOnly)) {
-                            QCryptographicHash hash(QCryptographicHash::Sha1);
-                            hash.addData(&f);
-                            f.close();
-                            if (hash.result() == p.sha1) {
-                                hit = true;
-                                cacheHits.append({p.savePath, fi.size()});
-                                // 已有本地文件也回填共享缓存（首次升级/已有库存复用）
-                                if (!contentCacheDir.isEmpty())
-                                    ShadowLauncher::ContentCache::store(
-                                        contentCacheDir, QString::fromUtf8(p.sha1), p.savePath);
-                            }
-                        }
-                    }
-                    // ── fallback 缓存（2026-08-05 修复）──
-                    // savePath 在 tempDir（merged）或跨版本共享库时：查真实 gameDir
-                    // 对应文件，SHA1 命中则直接复制到 savePath，省去重新下载。
-                    // 旧实现只查 savePath → merged 每次全量重下。
-                    if (!hit && !m_cacheFallbackDir.isEmpty()
-                        && p.savePath.startsWith(m_minecraftDir)) {
-                        const QString fbPath = m_cacheFallbackDir
-                            + p.savePath.mid(m_minecraftDir.length());
-                        QFileInfo ffi(fbPath);
-                        if (ffi.exists() && ffi.size() > 0) {
-                            QFile f(fbPath);
-                            if (f.open(QIODevice::ReadOnly)) {
-                                QCryptographicHash hash(QCryptographicHash::Sha1);
-                                hash.addData(&f);
-                                f.close();
-                                if (hash.result() == p.sha1) {
-                                    QDir().mkpath(QFileInfo(p.savePath).absolutePath());
-                                    if (QFile::copy(fbPath, p.savePath)) {
-                                        hit = true;
-                                        cacheHits.append({p.savePath, ffi.size()});
-                                        if (!contentCacheDir.isEmpty())
-                                            ShadowLauncher::ContentCache::store(
-                                                contentCacheDir, QString::fromUtf8(p.sha1), fbPath);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    // ── 跨版本/跨游戏目录的全局 SHA-1 缓存（2026-12-18）──
-                    // 参考 HMCL Common Cache：下载校验通过的文件另存一份到应用数据目录。
-                    // 清空/更换游戏目录不影响缓存；同哈希对象直接复制回来，零网络。
-                    if (!hit && !contentCacheDir.isEmpty() && !p.sha1.isEmpty()) {
-                        if (ShadowLauncher::ContentCache::restoreTo(
-                                contentCacheDir, QString::fromUtf8(p.sha1), p.totalBytes, p.savePath)) {
-                            hit = true;
-                            cacheHits.append({p.savePath, QFileInfo(p.savePath).size()});
-                        }
-                    }
-                }
-                if (!hit)
-                    toDownload.append(p);
-            }
-
-            QMetaObject::invokeMethod(this, [this, toDownload, cacheHits, hasLibTasks, gen]() {
-                // 2026-11-19 修：阶段 A 的 QtConcurrent 预检回调没有取消守卫，
-                // 而取消后 start()/startDownload() 会清掉 m_cancelled，于是点取消后
-                // 预检回调照样把任务塞进下载引擎 → 下载「复活」，还会二次触发
-                // downloadFinished。阶段 B 的 startAssets 开头本来就有这个守卫，这里补齐。
-                // 判据：取消后日志里又出现「[盘古] 缓存预检」/ 引擎重新开始派发。
-                if (m_state == Cancelled || gen != m_generation) return;   // 旧任务代次/已取消
-                // 命中者计入完成（不读盘不排队）
-                for (const auto& ch : cacheHits)
-                    m_downloader->notifyCacheHit(ch.first, ch.second);
-                // ── 预检汇总（2026-08-05 补）：缓存复用可见 ──
-                if (!cacheHits.isEmpty()) {
-                    emit logMessage(QStringLiteral("[盘古] 缓存预检: %1 个文件命中直接复用，%2 个待下载")
-                                        .arg(cacheHits.size()).arg(toDownload.size()));
-                    qCInfo(logDownload) << QStringLiteral("[盘古] 缓存预检: %1 个文件命中直接复用，%2 个待下载")
-                        .arg(cacheHits.size()).arg(toDownload.size());
-                }
-
-                // 未命中者分流：大文件（>1MB）→ 夸父（分片加速）；
-                // 小文件（≤1MB）→ 山海经（独立并发引擎，双引擎并行）。
-                // 修复：56 个小文件瞬间占满夸父并发 → 大文件单连接饿死
-                // （fastutil 22MB 龟速 23 秒）；小文件交给山海经后夸父专心分片。
-                QVector<AssetDownloader::AssetTask> smallTasks;
-                QVector<LibPrecheck> bigTasks;
-                for (const auto& p : toDownload) {
-                    if (p.totalBytes > 0 && p.totalBytes <= 1LL * 1024 * 1024) {
-                        AssetDownloader::AssetTask at;
-                        at.savePath = p.savePath;
-                        at.sha1 = QString::fromUtf8(p.sha1);
-                        at.mirrors = p.sources;
-                        at.size = p.totalBytes;
-                        smallTasks.append(at);
-                    } else {
-                        bigTasks.append(p);
-                    }
-                }
-
-                // 大文件 → 夸父
-                bool anyBig = false;
-                for (const auto& p : bigTasks) {
-                    m_downloader->addFile(p.savePath, p.name, p.sources,
-                                          p.totalBytes, p.sha1, false, true);
-                    anyBig = true;
-                }
-
-                // 小文件 → 山海经（立即启动，不等 assets index）
-                bool anySmall = !smallTasks.isEmpty();
-                if (anySmall) {
-                    emit logMessage(QStringLiteral("[盘古] 小库文件交山海经引擎 (%1 个)").arg(smallTasks.size()));
-                    if (m_assetDownloader->isRunning()) {
-                        // 阶段 B 可能已先启动（index 快于预检）→ 追加
-                        m_assetDownloader->appendTasks(smallTasks);
-                    } else {
-                        m_assetDownloader->startDownload(smallTasks, m_maxWorkers);
-                    }
-                }
-
-                const bool anyQueued = anyBig || anySmall;
-                m_libTasksDone = !anyBig;   // 夸父侧 libs 完成（山海经侧由 allFinished 计数）
-                if (anyBig) {
-                    emit logMessage(QStringLiteral("[盘古] 开始下载库文件 (%1 个)").arg(bigTasks.size()));
-                    m_downloader->start();
-                } else if (hasLibTasks && !anySmall) {
-                    // 全部缓存命中且无小文件：start() 空任务立即 allFinished
-                    m_downloader->start();
-                }
-            });
-        });
-    }
-
-    // ── 阶段 B：assets index 双源竞速下载 → 完成后启动山海经（assets）──
-    auto startAssets = [this, versionJson, versionId, assetIdx]() {
-        if (m_state == Cancelled) return;   // 取消后竞速完成不再启动下载（防 cancel 失效）
-        // 不重置 m_categoryTotalBytes[1]（libs 总量）——阶段 A 已统计，
-        // 阶段 B 的 collectTasks 只有 assets 任务会把它清 0 → 支持库进度
-        // 分母丢失（用户实测：支持库字节 0/0KB，进度失真）
-        if (!assetIdx.isEmpty()) {
-            m_assetObjects = parseAssetIndex(assetIdx);
-        }
-        QVector<DownloadTask> tasks;
-        collectTasks(versionJson, versionId, m_assetObjects, tasks);
-        if (tasks.isEmpty()) {
-            // assets 无任务：山海经若还在跑阶段 A 的小库文件，等它 allFinished；
-            // 没在跑则直接完成（m_assetTasksDone 由 allFinished 统一置位）
-            if (!m_assetDownloader->isRunning()) {
-                m_assetTasksDone = true;
-                checkBothDownloadersDone();
-            }
-            return;
-        }
-
-        const bool preferOfficial = (m_downloadCfg.fileSource == DownloadSourcePolicy::PreferOfficial ||
-                                     m_downloadCfg.fileSource == DownloadSourcePolicy::AutoSwitch);
-        QVector<AssetDownloader::AssetTask> assetTasks;
-        bool hasAssetTasks = false;
-        qint64 assetsBytes = 0;
-        for (const auto& t : tasks) {
-            const int cat = m_fileCategory.value(t.savePath, -1);
-            if (cat != 2) continue;   // 只取 assets（libs 已在阶段 A 启动）
-            hasAssetTasks = true;
-            assetsBytes += t.totalBytes;
-            QStringList mirrors;
-            if (preferOfficial) {
-                // 严格分组：官方源全部在前，镜像源全部在后
-                //（下载器按“首选组内哈希分流”需要组连续）
-                bool mojangAdded = false;
-                for (const auto& m : t.mirrors) {
-                    if (!mojangAdded && (m.contains("mojang.com") || m.contains("minecraft.net"))) {
-                        mirrors.append(m); mojangAdded = true;
-                    }
-                }
-                if (t.url.contains("mojang.com") || t.url.contains("minecraft.net")) {
-                    if (!mojangAdded)
-                        mirrors.append(t.url);
-                    else if (!mirrors.contains(t.url))
-                        mirrors.append(t.url);
-                }
-                for (const auto& m : t.mirrors) {
-                    if (!m.contains("mojang.com") && !m.contains("minecraft.net"))
-                        mirrors.append(m);
-                }
-                if (!t.url.contains("mojang.com") && !t.url.contains("minecraft.net"))
-                    mirrors.append(t.url);
-            } else {
-                // PreferMirror：严格分组——镜像源全部在前（含 t.url 若镜像），官方源全部在后
-                const bool urlIsOfficial = t.url.contains("mojang.com") || t.url.contains("minecraft.net");
-                if (!urlIsOfficial)
-                    mirrors.append(t.url);
-                for (const auto& m : t.mirrors) {
-                    if (!m.contains("mojang.com") && !m.contains("minecraft.net")
-                        && !mirrors.contains(m))
-                        mirrors.append(m);
-                }
-                if (urlIsOfficial && !mirrors.contains(t.url))
-                    mirrors.append(t.url);
-                for (const auto& m : t.mirrors) {
-                    if ((m.contains("mojang.com") || m.contains("minecraft.net"))
-                        && !mirrors.contains(m))
-                        mirrors.append(m);
-                }
-            }
-            AssetDownloader::AssetTask at;
-            at.savePath = t.savePath;
-            at.sha1 = t.sha1;
-            at.mirrors = mirrors;
-            at.size = t.totalBytes;
-            assetTasks.append(at);
-        }
-        m_totalFiles.fetchAndAddRelaxed(assetTasks.size());
-        m_totalBytes.fetchAndAddRelaxed(assetsBytes);
-        m_assetTasksDone = !hasAssetTasks && !m_assetDownloader->isRunning();
-        if (hasAssetTasks) {
-            emit logMessage(QStringLiteral("[盘古] 开始下载资源文件 (%1 个)").arg(assetTasks.size()));
-            if (m_assetDownloader->isRunning()) {
-                // 山海经正在下小库文件（阶段 A 分流）→ 追加 assets 任务并行
-                m_assetDownloader->appendTasks(assetTasks);
-            } else {
-                m_assetDownloader->startDownload(assetTasks, m_maxWorkers);
-            }
-        }
-        checkBothDownloadersDone();
-    };
-
-    if (assetIdx.isEmpty()) { startAssets(); return; }
-
-    const QString idxUrl = assetIdx.value(QStringLiteral("url")).toString();
-    const QString idxId = assetIdx.value(QStringLiteral("id")).toString(QStringLiteral("legacy"));
-    const QString idxPath = m_minecraftDir + QStringLiteral("/assets/indexes/") + idxId + QStringLiteral(".json");
-
-    if (idxUrl.isEmpty() || QFileInfo::exists(idxPath)) { startAssets(); return; }
-
-    emit logMessage(QStringLiteral("[盘古] 正在下载资源索引（双源竞速）..."));
-    QDir().mkpath(QFileInfo(idxPath).absolutePath());
-    downloadAssetIndexRace(idxUrl, idxPath,
-        [this, startAssets]() {
-            QMetaObject::invokeMethod(this, startAssets, Qt::QueuedConnection);
-        });
+    startDownloadTasks(versionJson, versionId);
 }
 
 // ═══════════════════════════════════════════════════════════
 // Unified single-GET path (HMCL-style file queue)
 // ═══════════════════════════════════════════════════════════
 
-void VersionDownloader::startUnifiedDownload(const QJsonObject& versionJson,
-                                              const QString& versionId)
+void VersionDownloader::startDownloadTasks(const QJsonObject& versionJson,
+                                           const QString& versionId)
 {
-    if (!m_singleDownloader) return;
+    Q_UNUSED(versionId);
     emit logMessage(QStringLiteral("[盘古] 文件传输引擎=统一单 GET（SingleGet）"));
     m_singleDownloader->setMinecraftDir(m_minecraftDir);
     m_singleDownloader->setFallbackCacheDir(m_cacheFallbackDir);
@@ -729,30 +260,10 @@ void VersionDownloader::startUnifiedDownload(const QJsonObject& versionJson,
     m_singleDownloader->setMaxConcurrent(m_maxWorkers);
     m_singleDownloader->setSpeedLimitMB(m_downloadCfg.speedLimitMB > 0 ? m_downloadCfg.speedLimitMB : 0.0);
 
-    const bool preferOfficial = (m_downloadCfg.fileSource == DownloadSourcePolicy::PreferOfficial
-                                 || m_downloadCfg.fileSource == DownloadSourcePolicy::AutoSwitch);
-    m_unifiedStarted = false;
-    m_libTasksDone = false;
-    m_assetTasksDone = false;
-
-    // 库 + client jar 立即入队（与资源索引下载并行）。
     m_assetObjects.clear();
-    QVector<DownloadTask> libTasks;
-    collectTasks(versionJson, versionId, m_assetObjects, libTasks);
-    QVector<SingleGetDownloader::Task> initial;
-    initial.reserve(libTasks.size());
-    for (const DownloadTask& t : libTasks) {
-        if (m_fileCategory.value(t.savePath, -1) == 2) continue;
-        initial.append(toSingleGetTask(t, preferOfficial));
-    }
-    // 先以 holdFinish 启动库队列；资源索引就绪后 append 资源再 finishAppending。
-    // 这样冷装可让库与索引并行，热缓存下也不会因为库先完成就提前把安装判完成。
-    m_singleDownloader->start(initial, true);
-    m_unifiedStarted = true;
-
     const QJsonObject assetIdx = versionJson.value(QStringLiteral("assetIndex")).toObject();
     if (assetIdx.isEmpty()) {
-        appendUnifiedAssets();
+        startCollectedDownload();
         return;
     }
     const QString idxUrl = assetIdx.value(QStringLiteral("url")).toString();
@@ -760,60 +271,50 @@ void VersionDownloader::startUnifiedDownload(const QJsonObject& versionJson,
     const QString idxPath = m_minecraftDir + QStringLiteral("/assets/indexes/")
                           + idxId + QStringLiteral(".json");
     if (idxUrl.isEmpty() || QFileInfo::exists(idxPath)) {
-        appendUnifiedAssets();
+        startCollectedDownload();
         return;
     }
     emit logMessage(QStringLiteral("[盘古] 正在下载资源索引（双源竞速）..."));
     QDir().mkpath(QFileInfo(idxPath).absolutePath());
     downloadAssetIndexRace(idxUrl, idxPath, [this]() {
         QMetaObject::invokeMethod(this, [this]() {
-            if (m_state == Cancelled) return;
-            appendUnifiedAssets();
+            if (m_state != Cancelled) startCollectedDownload();
         }, Qt::QueuedConnection);
     });
 }
 
-void VersionDownloader::appendUnifiedAssets()
+void VersionDownloader::startCollectedDownload()
 {
-    if (!m_singleDownloader || m_state == Cancelled) return;
+    if (m_state == Cancelled) return;
     const QJsonObject assetIdx = m_currentVersionJson.value(QStringLiteral("assetIndex")).toObject();
-    if (!assetIdx.isEmpty()) {
-        const auto objects = parseAssetIndex(assetIdx);
-        if (!objects.isEmpty()) m_assetObjects = objects;
-    }
+    if (!assetIdx.isEmpty()) m_assetObjects = parseAssetIndex(assetIdx);
+    QVector<DownloadTask> tasks;
+    collectTasks(m_currentVersionJson, m_currentVersionId, m_assetObjects, tasks);
     const bool preferOfficial = (m_downloadCfg.fileSource == DownloadSourcePolicy::PreferOfficial
                                  || m_downloadCfg.fileSource == DownloadSourcePolicy::AutoSwitch);
-    QVector<DownloadTask> allTasks;
-    collectTasks(m_currentVersionJson, m_currentVersionId, m_assetObjects, allTasks);
-    QVector<SingleGetDownloader::Task> assetOnly;
-    for (const DownloadTask& t : allTasks) {
-        if (m_fileCategory.value(t.savePath, -1) != 2) continue;
-        assetOnly.append(toSingleGetTask(t, preferOfficial));
+    QVector<SingleGetDownloader::Task> out;
+    out.reserve(tasks.size());
+    for (const DownloadTask& t : tasks) out.append(toSingleGetTask(t, preferOfficial));
+    if (out.isEmpty()) {
+        onUnifiedFinished(true, 0, QStringList());
+        return;
     }
-    if (!assetOnly.isEmpty()) {
-        m_singleDownloader->appendTasks(assetOnly);
-    }
-    m_assetTasksDone = true;
-    m_singleDownloader->finishAppending();
+    m_singleDownloader->start(out);
 }
 
 void VersionDownloader::onUnifiedFinished(bool success, int failedCount,
                                            const QStringList& failedFiles)
 {
-    if (!m_useUnifiedRun) return;
-    m_unifiedStarted = false;
-    m_libTasksDone = true;
-    m_assetTasksDone = true;
+    Q_UNUSED(success);
     if (m_state == Cancelled) {
-        checkBothDownloadersDone();
+        finishTransferPhase();
         return;
     }
     if (failedCount > 0) {
         emit logMessage(QStringLiteral("[盘古] [警告] 统一下载: %1 个文件下载失败").arg(failedCount));
         if (!failedFiles.isEmpty()) emit downloadFailedFiles(failedFiles);
     }
-    Q_UNUSED(success);
-    checkBothDownloadersDone();
+    finishTransferPhase();
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1056,8 +557,7 @@ void VersionDownloader::pause()
 {
     if (m_state != Running) return;
     m_state = Paused;
-    if (m_useUnifiedRun && m_singleDownloader) m_singleDownloader->pause();
-    else m_downloader->pause();
+    m_singleDownloader->pause();
     emit stateChanged();
 }
 
@@ -1065,14 +565,15 @@ void VersionDownloader::resume()
 {
     if (m_state != Paused) return;
     m_state = Running;
-    if (m_useUnifiedRun && m_singleDownloader) m_singleDownloader->resume();
-    else m_downloader->resume();
+    m_singleDownloader->resume();
     emit stateChanged();
 }
 
 void VersionDownloader::cancel()
 {
     if (m_state == Idle || m_state == Done || m_state == Failed) return;
+    const bool engineActive = m_singleDownloader && m_singleDownloader->isRunning();
+    const bool verifying = (m_state == Verifying);
     m_state = Cancelled;
 
     // ── 资源索引残片清理（契约 §5：取消必须清干净）──
@@ -1096,9 +597,7 @@ void VersionDownloader::cancel()
         });
     }
     m_indexTempFiles.clear();
-    if (m_downloader) m_downloader->cancel();
-    if (m_assetDownloader) m_assetDownloader->cancel();
-    if (m_singleDownloader) m_singleDownloader->cancel();
+    m_singleDownloader->cancel();
     if (m_verifyWorkerObj) {
         m_verifyWorkerObj->cancel();
         if (m_verifyThread) {
@@ -1107,6 +606,8 @@ void VersionDownloader::cancel()
         }
     }
     emit stateChanged();
+    if (!engineActive && !verifying)
+        emit downloadFinished(false, tr("下载已取消"));
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1135,16 +636,7 @@ qint64 VersionDownloader::totalBytes() const
 
 qint64 VersionDownloader::cachedBytes() const
 {
-    if (m_useUnifiedRun && m_singleDownloader)
-        return m_singleDownloader->cachedBytes();
-    qint64 bytes = 0;
-    if (m_assetDownloader)
-        bytes += m_assetDownloader->cachedBytes();
-    if (m_downloader)
-        bytes += m_downloader->cachedBytes();
-    // 修复：此前漏加 FileDownloader(库/jar) 的缓存字节 → 上层 netDb=db-cache 虚高
-    // → 缓存命中文件被计入网络速度，造成卡片速度虚高残留
-    return bytes;
+    return m_singleDownloader ? m_singleDownloader->cachedBytes() : 0;
 }
 
 QString VersionDownloader::stateStr() const
@@ -1167,15 +659,12 @@ bool VersionDownloader::isRunning() const
 }
 
 // ═══════════════════════════════════════════════════════════
-// Cross-downloader completion: both FileDownloader (libraries)
-// and AssetDownloader (assets, HTTP/1.1 多 QNAM) must finish before
-// proceeding to integrity verification.
+// 下载阶段收尾：失败率过高先换镜像重下，否则进入完整性校验。
 // ═══════════════════════════════════════════════════════════
 
 // ── 单调进度出口（契约 §2/§3）──
-// 两个引擎各自的计数会在三种情况下回退：①镜像回退重建引擎（新引擎从 0 起算）；
-// ②阶段 B 发现 assets → 分母变大（百分比自然下跌）；③山海经 appendTasks 内部重建。
-// 契约要求「任务内总进度只增不减」，所以这里做一次性钳制：四个值都只允许上调。
+// 镜像回退会重新调用 start（引擎计数从 0 起算）；契约要求任务内总进度只增不减，
+// 所以这里做一次性钳制：四个值都只允许上调。
 // 注意 downloadVersion() 会在任务开始时把它们清零，这是唯一的复位点。
 void VersionDownloader::publishProgress(int completed, int total,
                                         qint64 bytes, qint64 totalBytes)
@@ -1191,76 +680,38 @@ void VersionDownloader::publishProgress(int completed, int total,
     emit progressChanged(c, t, b, tb);
 }
 
-void VersionDownloader::checkBothDownloadersDone()
+void VersionDownloader::finishTransferPhase()
 {
-
-    if (!m_libTasksDone || !m_assetTasksDone)
-        return;
     if (m_state == Cancelled) {
         emit downloadFinished(false, tr("下载已取消"));
         return;
     }
+    const int failedCount = m_singleDownloader ? m_singleDownloader->failedFiles() : 0;
+    const int totalFiles = m_singleDownloader ? m_singleDownloader->totalFiles() : 0;
+    if (failedCount > 0)
+        emit logMessage(QStringLiteral("[盘古] [警告] 文件下载: %1 个文件失败").arg(failedCount));
 
-    // Both downloaders complete — continue to the original
-    // onAllFinishedV2 logic (verification, mirror fallback, etc.)
-    int libFailed = 0;
-    int libTotalFiles = 0;
-    if (m_useUnifiedRun && m_singleDownloader) {
-        libFailed = m_singleDownloader->failedFiles();
-        libTotalFiles = m_singleDownloader->totalFiles();
-    } else {
-        libFailed = m_downloader ? m_downloader->failedFiles() : 0;
-        libTotalFiles = m_downloader ? m_downloader->totalFiles() : 0;
-    }
-    int failedCount = libFailed;
-
-    QStringList failedPaths;
-    if (failedCount > 0) {
-        emit logMessage(QStringLiteral("[盘古] [警告] 库文件下载: %1 个文件下载失败").arg(failedCount));
-    }
-
-    // Mirror fallback: calculate fail rate against library tasks only.
-    // Asset failures are handled individually by AssetDownloader's per-file retry.
-    const double failRate = libTotalFiles > 0
-        ? static_cast<double>(failedCount) / libTotalFiles : 0.0;
-
-    if (failedCount > 0
-        && m_fallbackIndex + 1 < m_fallbackChain.size()
+    const double failRate = totalFiles > 0 ? static_cast<double>(failedCount) / totalFiles : 0.0;
+    if (failedCount > 0 && m_fallbackIndex + 1 < m_fallbackChain.size()
         && failRate >= kFallbackThreshold) {
         const auto& next = m_fallbackChain[m_fallbackIndex + 1];
         emit logMessage(QStringLiteral("[盘古] [重试] %1%% 文件下载失败, 切换到 %2 重试...")
-                            .arg(static_cast<int>(failRate * 100))
-                            .arg(next.name));
+                            .arg(static_cast<int>(failRate * 100)).arg(next.name));
         retryWithNextMirror();
         return;
     }
 
-    // --- Integrity verification ---
     m_state = Verifying;
     m_downloadFailedCount = failedCount;
     emit stateChanged();
     emit logMessage(QStringLiteral("[盘古] 正在进行完整性校验..."));
-
-    QVector<VerifyItem> items = collectVerifyItems(m_currentVersionJson, m_currentVersionId);
-    startAsyncVerify(items);
-}
-
-// ═══════════════════════════════════════════════════════════
-// allFinished (FileDownloader v8) → library tasks done
-// ═══════════════════════════════════════════════════════════
-
-void VersionDownloader::onAllFinishedV2()
-{
-    // FileDownloader finished — mark lib tasks done and check both
-    m_libTasksDone = true;
-    checkBothDownloadersDone();
+    startAsyncVerify(collectVerifyItems(m_currentVersionJson, m_currentVersionId));
 }
 
 // ═══════════════════════════════════════════════════════════
 // allFinished → verify → emit downloadFinished
 // ═══════════════════════════════════════════════════════════
 
-// ═══════════════════════════════════════════════════════════
 // Asset index download (single-file, blocking via QEventLoop)
 // ═══════════════════════════════════════════════════════════
 
@@ -1353,7 +804,6 @@ void VersionDownloader::collectTasks(const QJsonObject& versionJson,
         jarTask.mirrors = jarMirrors;
 
         tasks.append(jarTask);
-        m_taskDestPaths.append(jarTask.savePath);
     }
 
     // --- libraries ---
@@ -1406,7 +856,6 @@ void VersionDownloader::collectTasks(const QJsonObject& versionJson,
         assetTask.mirrors    = mirrors;
 
         tasks.append(assetTask);
-        m_taskDestPaths.append(dest);
     }
 
     // ── Log task breakdown ──
@@ -1446,167 +895,24 @@ void VersionDownloader::retryWithNextMirror(const QStringList& badPaths)
     m_fallbackIndex++;
     const auto& next = m_fallbackChain[m_fallbackIndex];
     setMirror(next);
-
-    if (m_useUnifiedRun && m_singleDownloader) {
-        // 统一下载路径的回退：重建全部任务（已下好的走本地/共享缓存，只补坏/缺文件）。
-        // 候选顺序按新选中的镜像重新排列，避免 PreferOfficial 又先挑回刚失败的源。
-        for (const QString& p : badPaths) {
-            if (QFileInfo::exists(p) && !QFile::remove(p))
-                emit logMessage(QStringLiteral("[盘古] 警告: 无法删除校验失败文件 %1").arg(p));
-        }
-        m_taskDestPaths.clear();
-        QVector<DownloadTask> tasks;
-        collectTasks(m_currentVersionJson, m_currentVersionId, m_assetObjects, tasks);
-        const bool preferOfficial = m_mirror.official;
-        QVector<SingleGetDownloader::Task> all;
-        all.reserve(tasks.size());
-        for (const DownloadTask& t : tasks) all.append(toSingleGetTask(t, preferOfficial));
-        m_libTasksDone = false;
-        m_assetTasksDone = true;
-        m_state = Running;
-        emit stateChanged();
-        emit logMessage(QStringLiteral("[盘古] 已切换到 %1 (%2/%3)，统一下载 %4 个文件")
-                            .arg(next.name).arg(m_fallbackIndex + 1)
-                            .arg(m_fallbackChain.size()).arg(all.size()));
-        if (!all.isEmpty()) {
-            m_unifiedStarted = true;
-            m_singleDownloader->start(all);
-        } else {
-            onUnifiedFinished(true, 0, QStringList());
-        }
-        return;
+    for (const QString& p : badPaths) {
+        if (QFileInfo::exists(p) && !QFile::remove(p))
+            emit logMessage(QStringLiteral("[盘古] 警告: 无法删除校验失败文件 %1").arg(p));
     }
 
-    // 2026-11-25（审计 DL-CORE-04）：**不清零**已下载计数。
-    // 契约 §2：镜像回退不得让进度回退。旧实现把 m_completedFiles/m_downloadedBytes
-    // 归零，而新引擎又从 0 起算 → 上层看到的百分比直接跌回起点（回退的根因）。
-    // 计数保留，靠 publishProgress() 的单调钳制吃掉回退的那一拍。
-    m_taskDestPaths.clear();
-
-    // Create fresh FileDownloader (old one is in Done/Failed state, can't reuse)
-    if (m_downloader) {
-        m_downloader->deleteLater();
-        m_downloader = nullptr;
-    }
-    m_downloader = new ShadowDownloader::FileDownloader(this);
-    m_downloader->setMaxThreads(m_maxWorkers);
-    m_downloader->setSpeedLimitMB(m_downloadCfg.speedLimitMB);
-    m_downloader->setMinecraftDir(m_minecraftDir);
-    m_downloader->setCacheFallbackDir(m_cacheFallbackDir);
-    m_downloader->setContentCacheDir(m_contentCacheDir);
-    connect(m_downloader, &ShadowDownloader::FileDownloader::progressChanged,
-            this, [this](int completed, int total, qint64 rx, qint64 totalBytes) {
-        int assetCompleted = m_assetDownloader ? m_assetDownloader->completedFiles() : 0;
-        int assetTotal = m_assetDownloader ? m_assetDownloader->totalFiles() : 0;
-        qint64 assetBytes = m_assetDownloader ? m_assetDownloader->downloadedBytes() : 0;
-        qint64 assetTotalBytes = m_assetDownloader ? m_assetDownloader->totalBytes() : 0;
-        publishProgress(completed + assetCompleted, total + assetTotal,
-                        rx + assetBytes, totalBytes + assetTotalBytes);
-    });
-    connect(m_downloader, &ShadowDownloader::FileDownloader::logMessage,
-            this, &VersionDownloader::logMessage);
-    connect(m_downloader, &ShadowDownloader::FileDownloader::allFinished,
-            this, &VersionDownloader::onAllFinishedV2,
-            Qt::QueuedConnection);
-
-    // Re-collect tasks with the new mirror
     QVector<DownloadTask> tasks;
     collectTasks(m_currentVersionJson, m_currentVersionId, m_assetObjects, tasks);
-
-    // Reset tracking — 库/jar 回夸父(FileDownloader)，assets 回山海经(AssetDownloader)
-    m_libTasksDone = false;
-
-    // 按类目拆任务：cat==2 → assets；其余 → 库/jar
-    QVector<DownloadTask> libTasks;
-    QVector<DownloadTask> assetOnly;
-    bool hasLibTasks = false;
-    for (const auto& t : tasks) {
-        if (m_fileCategory.value(t.savePath, -1) == 2) {
-            assetOnly.append(t);
-        } else {
-            libTasks.append(t);
-            hasLibTasks = true;
-        }
-    }
-
-    // ── assets 必须跟着重下（2026-11-20 修）──
-    // 旧实现只把 cat != 2 交给新的 FileDownloader（注释写着「only libraries/jar
-    // go back to FileDownloader」），assets 任务被整个丢弃；但两侧 totalFiles 仍按
-    // libTasks + m_assetDownloader->totalFiles() 计，且 m_assetTasksDone 保持 true、
-    // 山海经早已收工 → 校验判定缺失的 assets 永远补不回来，下一轮校验必然同批失败，
-    // 直到镜像链耗尽报「N 个文件缺失」（实测读秒级重试同批失败）。
-    // AssetDownloader 已有现成入口 appendTasks()：未运行时内部转 startDownload 并重置
-    // 计数，运行中则追加。已存在且尺寸一致的 asset 走异步缓存预检查 → 不产生流量。
-    if (!assetOnly.isEmpty() && m_assetDownloader) {
-        // 校验判坏的 assets 先清掉：缓存预检查对「存在且尺寸一致」的文件直接判命中，
-        // 不清就等于把这个坏文件又当成已完成（assets/objects 是内容寻址缓存，删掉重下安全）。
-        QSet<QString> bad;
-        for (const QString& p : badPaths) bad.insert(p);
-        QVector<AssetDownloader::AssetTask> assetTasks;
-        assetTasks.reserve(assetOnly.size());
-        for (const auto& t : assetOnly) {
-            if (bad.contains(t.savePath) && QFileInfo::exists(t.savePath)
-                && !QFile::remove(t.savePath)) {
-                emit logMessage(QStringLiteral("[盘古] 警告: 无法删除校验失败的资源文件，可能仍被判为缓存命中: %1")
-                                    .arg(t.savePath));
-            }
-            AssetDownloader::AssetTask at;
-            at.savePath = t.savePath;
-            at.sha1     = t.sha1;
-            at.size     = t.totalBytes;
-            // 源顺序：[新镜像, 其余镜像..., Mojang]——collectTasks 已按 setMirror(next) 排好
-            QStringList mirrors;
-            mirrors << t.url;
-            for (const auto& m : t.mirrors) {
-                if (!mirrors.contains(m)) mirrors << m;
-            }
-            at.mirrors = mirrors;
-            assetTasks.append(at);
-        }
-        m_assetTasksDone = false;   // 必须复位：不然新 FileDownloader 一完成，
-                                    // checkBothDownloadersDone 会在 assets 未下完时就放行
-        m_assetDownloader->appendTasks(assetTasks);
-        emit logMessage(QStringLiteral("[盘古] %1 个资源文件重新交给山海经（已存在的走缓存预检查，不重下）")
-                            .arg(assetTasks.size()));
-    }
-
-    m_totalFiles.storeRelaxed(libTasks.size()
-        + (m_assetDownloader ? m_assetDownloader->totalFiles() : 0));
-
-    if (!hasLibTasks) {
-        // 没有库/jar 任务：新建的 FileDownloader 不会被 start()，也就永远不会发
-        // allFinished → m_libTasksDone 若保持 false，checkBothDownloadersDone 永远等不到
-        // （旧实现就在这里直接 return，任务挂死）。库侧直接判完成，让 assets/校验继续。
-        m_libTasksDone = true;
-        m_state = Running;
-        checkBothDownloadersDone();
-        return;
-    }
-
-    qint64 totalEstimate = 0;
-    for (const auto& t : libTasks) totalEstimate += t.totalBytes;
+    QVector<SingleGetDownloader::Task> all;
+    all.reserve(tasks.size());
+    for (const DownloadTask& t : tasks) all.append(toSingleGetTask(t, m_mirror.official));
 
     m_state = Running;
     emit stateChanged();
-    emit logMessage(QStringLiteral("[盘古] 开始下载版本 %1 | 镜像=%2").arg(m_currentVersionId, next.name));
-    emit logMessage(QStringLiteral("[盘古] 已切换到 %1 (%2/%3)，重新下载 %4 个库文件")
-                        .arg(next.name)
-                        .arg(m_fallbackIndex + 1)
-                        .arg(m_fallbackChain.size())
-                        .arg(libTasks.size()));
-
-    // Feed library/jar tasks to FileDownloader
-    for (const auto& t : libTasks) {
-        QStringList sources;
-        sources.append(t.url);
-        for (const auto& m : t.mirrors) sources.append(m);
-        m_downloader->addFile(t.savePath, t.name, sources,
-                              t.totalBytes, t.sha1.toUtf8(), false);
-    }
-    m_downloader->start();
-
-    // assets 已在上面的 appendTasks() 里重新投递（2026-11-20）：未运行 → 内部转
-    // startDownload 并重置计数；已存在且尺寸一致的走异步缓存预检查，不产生流量。
+    emit logMessage(QStringLiteral("[盘古] 已切换到 %1 (%2/%3)，统一下载 %4 个文件")
+                        .arg(next.name).arg(m_fallbackIndex + 1)
+                        .arg(m_fallbackChain.size()).arg(all.size()));
+    if (!all.isEmpty()) m_singleDownloader->start(all);
+    else onUnifiedFinished(true, 0, QStringList());
 }
 
 // ═══════════════════════════════════════════════════════════
@@ -1688,7 +994,6 @@ void VersionDownloader::addLibraryTasks(const QJsonObject& lib,
         task.mirrors = libMirrors;
 
         tasks.append(task);
-        m_taskDestPaths.append(task.savePath);
     };
 
     // Main artifact
@@ -1774,7 +1079,7 @@ VersionDownloader::collectVerifyItems(const QJsonObject& versionJson,
     int approxTotal = 1;  // client.jar
 
     // 1. client.jar
-    // 2026-12-17：核心 jar 以前只查「存在」不校验 SHA1/大小 —— FileDownloader 失败后
+    // 2026-12-17：核心 jar 以前只查「存在」不校验 SHA1/大小 —— 下载失败后
     // 旧的 0 字节/半截 jar 还在原地，完整性校验照样通过 → 安装报成功但核心 jar 是坏的
     // （启动时才报「核心 Jar 缺失/损坏」）。这里把 downloads.client 的 sha1/size 带进来。
     {

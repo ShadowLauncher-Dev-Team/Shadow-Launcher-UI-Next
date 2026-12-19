@@ -67,8 +67,6 @@ set(SOURCES
     src/core/cf_api.cpp
     src/core/logger.cpp
     src/core/version_manager.cpp
-    src/core/file_downloader.cpp
-    src/core/asset_downloader.cpp
     src/core/version_downloader.cpp
     src/core/single_get_downloader.cpp
     src/core/launcher.cpp
@@ -133,8 +131,6 @@ set(HEADERS
     src/core/cf_api.h
     src/core/logger.h
     src/core/version_manager.h
-    src/core/file_downloader.h
-    src/core/asset_downloader.h
     src/core/version_downloader.h
     src/core/step_node.h
     src/core/step_pipeline.h
@@ -716,7 +712,6 @@ if(SHADOW_BUILD_MODPACK_SELFTEST)
         src/core/modpack/modpack_parser.cpp
         src/core/modpack/modpack_downloader.cpp
         src/core/modpack/mod_download_engine.cpp
-        src/core/file_downloader.cpp
         src/core/http_client.cpp
         src/utils/logger.cpp
         thirdparty/miniz/miniz.c
@@ -753,13 +748,6 @@ if(SHADOW_BUILD_MODPACK_SELFTEST)
     target_include_directories(YidaoTest PRIVATE src)
     target_link_libraries(YidaoTest PRIVATE Qt6::Core Qt6::Network)
 
-    # 夸父（FileDownloader）单文件下载测试
-    add_executable(FDTest
-        tests/test_fd.cpp
-        src/core/file_downloader.cpp
-        src/utils/logger.cpp
-    )
-
     # 整合包导出测试（临时）：ModpackExportTest <gameDir> <versionId> [outPath]
     add_executable(ModpackExportTest
         tests/test_export.cpp
@@ -772,27 +760,10 @@ if(SHADOW_BUILD_MODPACK_SELFTEST)
     )
     target_include_directories(ModpackExportTest PRIVATE src thirdparty/miniz)
     target_link_libraries(ModpackExportTest PRIVATE Qt6::Core Qt6::Network Qt6::Concurrent bcrypt)
-    target_include_directories(FDTest PRIVATE src)
-    target_link_libraries(FDTest PRIVATE Qt6::Core Qt6::Network Qt6::Concurrent)
-
-    # 下载引擎核心单测（2026-11-25 上线前审计 DL-CORE）
-    #   B3 = 空闲 1.5s 速度归零（DOWNLOAD_CONTRACT §4）
-    #   B2 = 取消落在合并期：目标文件 / .shadow_merge 不得残留、取消后无信号（契约 §5）
-    # 用法：DLCoreEngineTest.exe [b3|b2|all]   退出码 0=PASS 1=FAIL 2=INCONCLUSIVE
-    add_executable(DLCoreEngineTest
-        tests/test_dl_core_engine.cpp
-        src/core/file_downloader.cpp
-        src/utils/logger.cpp
-    )
-    target_include_directories(DLCoreEngineTest PRIVATE src)
-    target_link_libraries(DLCoreEngineTest PRIVATE Qt6::Core Qt6::Network Qt6::Concurrent)
-
     # 回归：MC 下载并发不得再被悄悄夹回 24（设置/滑块/引擎同一个上界）
     add_executable(DownloadConcurrencyTest
         tests/test_download_concurrency.cpp
         src/core/version_downloader.cpp
-        src/core/asset_downloader.cpp
-        src/core/file_downloader.cpp
         src/core/single_get_downloader.cpp
         src/core/http_client.cpp
         src/utils/logger.cpp
@@ -902,24 +873,6 @@ if(SHADOW_BUILD_MODPACK_SELFTEST)
     )
     target_include_directories(ToggleScriptTest PRIVATE src)
     target_link_libraries(ToggleScriptTest PRIVATE Qt6::Core Qt6::Network Qt6::Concurrent Qt6::Gui Qt6::GuiPrivate)
-
-    # 山海经 in-flight 挂起看门狗验证（2026-08-10）：挂起源 30s 无数据 → abort 换源 → 成功
-    add_executable(AssetWatchdogTest
-        tests/test_asset_watchdog.cpp
-        src/core/asset_downloader.cpp
-        src/utils/logger.cpp
-    )
-    target_include_directories(AssetWatchdogTest PRIVATE src)
-    target_link_libraries(AssetWatchdogTest PRIVATE Qt6::Core Qt6::Network Qt6::Concurrent)
-
-    # 山海经完成兜底 + 同SHA1预检查 key 测试（2026-08-14：assets 卡 92% 修复验证）
-    add_executable(AssetCompletionTest
-        tests/test_asset_completion.cpp
-        src/core/asset_downloader.cpp
-        src/utils/logger.cpp
-    )
-    target_include_directories(AssetCompletionTest PRIVATE src)
-    target_link_libraries(AssetCompletionTest PRIVATE Qt6::Core Qt6::Network Qt6::Concurrent)
 
     # 版本隔离 game 目录布局感知验证（散文件→版本根 / game非空→game）
     add_executable(IsoGdTest

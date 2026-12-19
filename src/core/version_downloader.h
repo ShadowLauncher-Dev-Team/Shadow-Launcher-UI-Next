@@ -14,9 +14,6 @@
 #include <functional>
 #include "utils/types.h"
 #include "single_get_downloader.h"
-// Forward-declare (see version_downloader.cpp for full include)
-namespace ShadowDownloader { class FileDownloader; }
-class AssetDownloader;
 
 namespace ShadowLauncher {
 
@@ -125,9 +122,6 @@ signals:
     /// QML can use this to show a retry UI or display missing file lists.
     void downloadFailedFiles(const QStringList& failedFiles);
 
-private slots:
-    void onAllFinishedV2();  // FileDownloader (v8) wrapper
-
 private:
     // --- Pipeline steps ---
     QMap<QString, QJsonObject> parseAssetIndex(const QJsonObject& assetIdx);
@@ -160,16 +154,13 @@ private:
     static QString formatSize(qint64 bytes);
 
     // --- Mirror fallback ---
-    /// badPaths：完整性校验明确判坏（缺失 / SHA1 不符）的文件。
-    /// 切镜像重下时据此清掉这些 assets，否则 AssetDownloader 的缓存预检查
-    /// 会按「存在 + 尺寸一致」判命中，坏文件永远不会被重新拉取（2026-11-20）。
+    /// badPaths：完整性校验明确判坏（缺失 / SHA1 不符）的文件，换镜像重下前删除。
     void retryWithNextMirror(const QStringList& badPaths = QStringList());
-    void startUnifiedDownload(const QJsonObject& versionJson, const QString& versionId);
-    void appendUnifiedAssets();
+    void startDownloadTasks(const QJsonObject& versionJson, const QString& versionId);
+    void startCollectedDownload();
     void onUnifiedFinished(bool success, int failedCount, const QStringList& failedFiles);
 
-    // --- Cross-downloader coordination ---
-    void checkBothDownloadersDone();
+    void finishTransferPhase();
 
     /// 统一出口：对外只发「单调不回退」的进度（契约 §2/§3）。
     /// 镜像回退会新建引擎（计数从 0 起）、阶段 B 会抬高分母，两者都会造成回退。
@@ -189,23 +180,12 @@ private:
     static constexpr double kFallbackThreshold = 0.3;
     static constexpr int kRaceTimeoutMs = 20000;    // 双源竞速请求超时
 
-    ShadowDownloader::FileDownloader* m_downloader = nullptr;
-    AssetDownloader* m_assetDownloader = nullptr;
     SingleGetDownloader* m_singleDownloader = nullptr;
-    bool m_useUnifiedRun = false;
-    bool m_unifiedStarted = false;
 
     QAtomicInt m_completedFiles{0};
     QAtomicInt m_totalFiles{0};
     QAtomicInteger<qint64> m_totalBytes{0};
     QAtomicInteger<qint64> m_downloadedBytes{0};
-
-    // 任务代次：每次 downloadVersion() 自增。阶段 A 的后台预检回调是异步的，
-    // 取消后立刻复用同一实例开始新任务时，旧回调必须凭代次丢弃（否则会把旧任务注入新运行）。
-    quint64 m_generation = 0;
-    // Cross-downloader completion tracking
-    bool m_libTasksDone = false;
-    bool m_assetTasksDone = false;
 
     enum State { Idle, Running, Paused, Cancelled, Verifying, Done, Failed };
     State m_state = Idle;
@@ -220,7 +200,6 @@ private:
     // Cached for integrity verification
     QMap<QString, QJsonObject> m_assetObjects;
     QJsonObject m_currentVersionJson;
-    QStringList m_taskDestPaths;
 
     // Per-category total bytes (pre-computed from all tasks)
     qint64 m_categoryTotalBytes[3] = {0, 0, 0};

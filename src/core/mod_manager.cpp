@@ -3,7 +3,6 @@
 #include "mod_manager.h"
 #include "utils/logger.h"
 #include "http_client.h"
-#include "file_downloader.h"
 #include "resource_fetch_engine.h"
 
 #include <QJsonDocument>
