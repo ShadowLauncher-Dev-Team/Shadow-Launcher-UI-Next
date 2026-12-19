@@ -4265,23 +4265,33 @@ void ModLoaderInstaller::fabricStep3_writeVersionImpl(const QByteArray& profileD
     QDir().mkpath(verDir);
 
     QString jsonPath = verDir + "/" + m_installName + ".json";
-    QFile f(jsonPath);
-    f.open(QIODevice::WriteOnly);
-    f.write(QJsonDocument(json).toJson(QJsonDocument::Indented));
-    f.close();
 
-    // Copy vanilla jar
+    // Copy vanilla jar / capture vanilla JSON BEFORE writing our own JSON.
+    // 关键：安装名可以等于原版版本号（用户把 Fabric 装进名为 "26.4.1" 的版本）。
+    // 此时 targetJar 与 vanillaJar 是同一个文件、jsonPath 与 mcJsonPath 也是同一个文件：
+    // 旧实现先写 Fabric JSON 再读原版 JSON（读到的是自己），且复制 jar 前先 remove(targetJar)，
+    // 把唯一的原版核心 jar 删掉，随后 copy 源不存在失败 →「核心 JAR 未生成」。
     QString mcVerDir = findVersionDir(m_mcVersion);
     QString targetJar = verDir + "/" + m_installName + ".jar";
     bool jarCopied = false;
     if (!mcVerDir.isEmpty()) {
         QString vanillaJar = mcVerDir + "/" + QDir(mcVerDir).dirName() + ".jar";
-        if (QFile::exists(vanillaJar)) {
-            if (QFile::exists(targetJar)) QFile::remove(targetJar);
-            jarCopied = QFile::copy(vanillaJar, targetJar);
+        const bool vanillaExists = QFile::exists(vanillaJar) && QFileInfo(vanillaJar).size() > 0;
+        if (vanillaExists) {
+            const QFileInfo srcInfo(vanillaJar);
+            const QFileInfo dstInfo(targetJar);
+            const bool sameJar = !srcInfo.canonicalFilePath().isEmpty()
+                && srcInfo.canonicalFilePath().compare(dstInfo.canonicalFilePath(), Qt::CaseInsensitive) == 0;
+            if (sameJar) {
+                jarCopied = true;   // 同名安装：原版 jar 就是目标 jar，原地复用，绝不能先删
+                qCInfo(logLoader) << QStringLiteral("[TRACE-f] step3 jar: 同名安装，原地复用原版核心 JAR: %1").arg(targetJar);
+            } else {
+                if (QFile::exists(targetJar)) QFile::remove(targetJar);
+                jarCopied = QFile::copy(vanillaJar, targetJar);
+            }
         }
         qCInfo(logLoader) << QStringLiteral("[TRACE-f] step3 jar: mcVerDir=%1 vanillaJarExists=%2 copied=%3 targetJar=%4")
-            .arg(mcVerDir).arg(QFile::exists(vanillaJar) ? 1 : 0).arg(jarCopied ? 1 : 0).arg(targetJar);
+            .arg(mcVerDir).arg(vanillaExists ? 1 : 0).arg(jarCopied ? 1 : 0).arg(targetJar);
     } else {
         qCInfo(logLoader) << QStringLiteral("[TRACE-f] step3 jar: findVersionDir(%1) EMPTY in %2")
             .arg(m_mcVersion, m_gameDir);
@@ -4290,6 +4300,8 @@ void ModLoaderInstaller::fabricStep3_writeVersionImpl(const QByteArray& profileD
     // Merge vanilla MC JSON content into Fabric JSON (same pattern as NeoForge)
     // Fabric profile from meta.fabricmc.net uses inheritsFrom — vanilla libs/natives
     // must be merged before deleting the vanilla version folder
+    QJsonObject mcObj;
+    bool haveMcObj = false;
     if (json.contains(QStringLiteral("inheritsFrom"))) {
         QString mcJsonPath;
         if (!mcVerDir.isEmpty())
@@ -4300,7 +4312,29 @@ void ModLoaderInstaller::fabricStep3_writeVersionImpl(const QByteArray& profileD
         if (mcf.open(QIODevice::ReadOnly)) {
             QJsonDocument mcDoc = QJsonDocument::fromJson(mcf.readAll());
             mcf.close();
-            QJsonObject mcObj = mcDoc.object();
+            if (mcDoc.isObject()) {
+                mcObj = mcDoc.object();
+                haveMcObj = true;
+            }
+        }
+        if (!haveMcObj) {
+            qCWarning(logLoader) << QStringLiteral("[TRACE-f] step3 json: 找不到可合并的原版 JSON: %1").arg(mcJsonPath);
+        }
+    }
+
+    // Write Fabric profile JSON only after vanilla JSON was captured (same-path safe).
+    {
+        QFile f(jsonPath);
+        if (!f.open(QIODevice::WriteOnly)) {
+            qCWarning(logLoader) << QStringLiteral("[TRACE-f] step3 json: 无法写入 %1").arg(jsonPath);
+            m_installWorkerFailed.store(true);
+            return;
+        }
+        f.write(QJsonDocument(json).toJson(QJsonDocument::Indented));
+        f.close();
+    }
+
+    if (json.contains(QStringLiteral("inheritsFrom")) && haveMcObj) {
             // Re-read our JSON (fresh after write)
             QFile own(jsonPath);
             if (own.open(QIODevice::ReadOnly)) {
@@ -4404,7 +4438,6 @@ void ModLoaderInstaller::fabricStep3_writeVersionImpl(const QByteArray& profileD
                 }
                 qCInfo(logLoader) << QStringLiteral("[安装] Fabric JSON 已与原版库合并");
             }
-        }
     }
 
     // Vanilla MC cleanup deferred to VersionBackend (avoids race with other installs)
@@ -4770,4 +4803,3 @@ QString ModLoaderInstaller::findVersionDir(const QString& versionId) const
     }
     return QString();
 }
-
