@@ -309,6 +309,28 @@ int main(int argc, char** argv)
               QStringLiteral("old caught exception outside tail is not crash evidence"));
     }
 
+    // ── 11. Two rules with the same title must not duplicate the cause in the dialog ──
+    fprintf(stdout, "[11] duplicate rule titles are deduplicated\n");
+    {
+        QTemporaryDir dir;
+        const QString crash = dir.path() + QStringLiteral("/crash-reports/crash-java-high.txt");
+        writeText(crash, QStringLiteral(
+            "---- Minecraft Crash Report ----\n"
+            "Description: Java version mismatch\n\n"
+            "java.lang.UnsupportedClassVersionError: Unsupported class file major version 69\n"
+            "java.lang.ClassCastException: class jdk.internal.misc.Unsafe cannot be cast\n"
+            "A detailed walkthrough of the error, its code path and all known details is as follows:\n"));
+        CrashDetector d;
+        CrashReport r = d.analyzeCrash(dir.path(), {}, {}, {}, runtimeInfo(sessionStart));
+        check(r.matchedRules.contains(QStringLiteral("JDK_9"))
+              && r.matchedRules.contains(QStringLiteral("JAVA_VERSION_IS_TOO_HIGH")),
+              QStringLiteral("both Java-high rules matched"));
+        check(r.possibleCauses.count(QStringLiteral("Java 版本过高")) == 1,
+              QStringLiteral("same cause title appears once"));
+        check(r.possibleCauses.size() == r.suggestions.size(),
+              QStringLiteral("deduplicated cause/advice stay aligned"));
+    }
+
     if (g_failed == 0) {
         fprintf(stdout, "CrashDetectorTest: ALL PASS\n");
         return 0;

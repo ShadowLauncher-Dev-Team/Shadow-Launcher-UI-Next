@@ -268,11 +268,33 @@ Item {
         if (!dlg.demoRequested) return
         var now = new Date().toISOString()
         if (dlg.demoMany) {
+            // 压测夹具：用与真实规则一致的 18 个不同原因标题/建议，检查超长列表滚动与窗口边界。
+            // 仅 --ui-crash-demo-many 使用，生产环境的可能原因全部来自 CrashDetector 实际命中的规则。
+            var sampleCauses = [
+                ["内存不足", "内存不足！请在启动设置中增大内存分配，或关闭其他占用内存的程序后重试。"],
+                ["Java 版本过低", "游戏或模组需要更高版本的 Java，请安装与游戏版本匹配的 Java 后重试。"],
+                ["Java 版本过高", "游戏（或加载器）与当前 Java 版本不兼容，请改用与游戏版本匹配的 Java 8 / 17 / 21。"],
+                ["32 位 Java / 堆内存过大", "请安装 64 位 Java，或将分配内存调低（建议 4GB 以下）。"],
+                ["系统内存不足", "请关闭其他占用内存的程序，或在启动设置中调低分配内存。"],
+                ["显卡驱动异常", "请更新显卡驱动；双显卡环境请为 Java 指定高性能显卡。"],
+                ["不支持 OpenGL", "请更新显卡驱动；虚拟机或远程桌面环境请启用 3D 加速。"],
+                ["OpenGL 操作失败", "尝试关闭光影、降低资源包分辨率，或更新显卡驱动。"],
+                ["资源包分辨率过高", "请更换分辨率更低的资源包或光影包。"],
+                ["模组冲突", "请移除冲突的模组之一（见崩溃报告中的模组名称）。"],
+                ["缺少必需模组", "请安装报告中所列的前置依赖模组。"],
+                ["Forge 缺少依赖", "请安装报告中列出的前置模组。"],
+                ["重复模组", "请在 mods 文件夹中删除重复的模组文件。"],
+                ["模组注入失败 (NoSuchMethodError)", "请更新或移除与游戏版本不兼容的模组。"],
+                ["Mixin 注入失败", "请更新或移除注入失败的模组。"],
+                ["配置文件加载失败", "请删除对应模组的配置文件（config 目录）后重试。"],
+                ["游戏文件被修改", "请使用版本管理中的「校验/修复」功能修复游戏文件。"],
+                ["Forge 安装不完整", "请删除该版本后重新安装 Forge。"]
+            ]
             var manyCauses = []
             var manyAdvices = []
-            for (var i = 0; i < 18; ++i) {
-                manyCauses.push("可能原因 " + (i + 1) + "：模组冲突或运行环境异常")
-                manyAdvices.push("这是第 " + (i + 1) + " 条建议：请检查对应模组的版本与依赖，必要时移除最近安装的模组后重试；如果仍无法解决，请整合导出完整报告以便进一步排查。")
+            for (var i = 0; i < sampleCauses.length; ++i) {
+                manyCauses.push(sampleCauses[i][0])
+                manyAdvices.push(sampleCauses[i][1])
             }
             dlg.showNotice({
                 noticeId: 9002, analyzing: false, runtime: true, isValid: true,

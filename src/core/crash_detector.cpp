@@ -992,6 +992,10 @@ CrashReport CrashDetector::analyzeCrash(const QString& gameDir,
     for (const CrashRule& rule : rules()) {
         if (!r.matchedRules.contains(rule.id) || kWeakRules.contains(rule.id))
             continue;
+        // 多个规则可能给出同一个原因标题（如 JDK_9 / JAVA_VERSION_IS_TOO_HIGH 都是「Java 版本过高」）：
+        // 同标题只保留第一条，避免界面上重复列出同一原因。
+        if (r.possibleCauses.contains(rule.title))
+            continue;
         r.possibleCauses.append(rule.title);
         r.suggestions.append(rule.suggestion);
     }
