@@ -249,6 +249,8 @@ Item {
     //   LaunchOverlay —— 启动/安装进行中，误触 Esc 会中断用户正在进行的操作。
     focus: true
     function escapeTopmost() {
+        // 崩溃提示是模态阻塞：只能点「好的」关闭，Esc 一律吞掉，也不关闭下层页面。
+        if (crashDialog.opened || crashDialog.closing) return true
         if (root.settingsOpen)  { root.settingsOpen  = false; return true }
         if (root.prefsOpen)     { root.prefsOpen     = false; return true }
         if (root.versionsOpen)  { root.versionsOpen  = false; return true }
@@ -1196,7 +1198,7 @@ Item {
     SDropZone {
         anchors.fill: parent
         z: 800
-        active: true
+        active: !crashDialog.opened && !crashDialog.closing
         // 这里只做**粗筛**：拖动过程中不可能去开压缩包（每移动一下解一个 zip 会卡死），
         // 所以按扩展名放过候选，真正的类型判定留给松手后的 classifyDroppedTarget。
         // 目的只有一个：拖 .png / .exe 这种明显不可能的东西进来时，当场就告诉用户不行，
@@ -1240,11 +1242,33 @@ Item {
         b: root.b
     }
 
+    // 运行中游戏崩溃提示：检测到崩溃立即弹出（先显示事实+分析中），分析完成后补齐可能原因与导出数据。
+    // 只有提示内的「好的」能关闭；遮罩点击 / Esc 都不会关闭。
+    CrashDialog {
+        id: crashDialog
+        anchors.fill: parent
+        b: root.b
+    }
+
     Connections {
         target: root.b
         ignoreUnknownSignals: true
         function onUpdateChangelogAvailable(version, notes) {
             updateChangelogDialog.show(version, notes)
+        }
+        function onGameCrashDetected(notice) {
+            // 把启动器从最小化/后台带到前台，让用户及时看到崩溃提示
+            if (root.hostWindow) {
+                if (root.hostWindow.visibility === Window.Minimized)
+                    root.hostWindow.showNormal()
+                root.hostWindow.raise()
+                root.hostWindow.requestActivate()
+                root.hostWindow.alert(4000)
+            }
+            crashDialog.showNotice(notice)
+        }
+        function onGameCrashAnalysisReady(report) {
+            crashDialog.applyReport(report)
         }
     }
 

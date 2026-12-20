@@ -25,6 +25,7 @@
 #include <QDebug>
 #include <QAbstractNativeEventFilter>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QScreen>
 #include <QPixmap>
 #include <QWindow>
@@ -92,7 +93,145 @@ private:
 #  include <windows.h>
 #  include <shellapi.h>
 #  include <dwmapi.h>
+#  include <shobjidl.h>
 #  pragma comment(lib, "dwmapi.lib")
+#  pragma comment(lib, "ole32.lib")
+#  pragma comment(lib, "uuid.lib")
+#endif
+
+#ifdef Q_OS_WIN
+namespace {
+
+// 崩溃提醒：把启动器窗口拉到前台，并让任务栏明确地「闪红」——
+//   · 任务栏进度进入 TBPF_ERROR（红色错误态），并在前 15 秒以 600ms 节奏红/灭交替闪烁；
+//   · 同时 FlashWindowEx(FLASHW_ALL | FLASHW_TIMERNOFG) 闪烁任务栏按钮直到窗口回到前台；
+//   · 用户点「好的」确认后 acknowledgeCrashNotice → clear() 停止闪烁并清掉红色状态。
+class CrashTaskbarAlert : public QObject
+{
+public:
+    explicit CrashTaskbarAlert(QObject* parent = nullptr) : QObject(parent)
+    {
+        m_blinkTimer.setInterval(600);
+        connect(&m_blinkTimer, &QTimer::timeout, this, [this]() {
+            if (m_elapsed.elapsed() > 15000) {
+                m_blinkTimer.stop();
+                applyRed(true);   // 闪够一段时间后保持红色错误态，直到用户确认
+                return;
+            }
+            m_redOn = !m_redOn;
+            applyRed(m_redOn);
+        });
+    }
+    ~CrashTaskbarAlert() override { clear(); }
+
+    void trigger(QWindow* window)
+    {
+        if (!window) return;
+        const HWND hwnd = reinterpret_cast<HWND>(window->winId());
+        if (!hwnd) return;
+        m_hwnd = hwnd;
+
+        if (!m_comTried) {
+            m_comTried = true;
+            const HRESULT hr = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            m_comOwned = SUCCEEDED(hr);
+        }
+        if (!m_taskbar) {
+            ITaskbarList3* tb = nullptr;
+            if (SUCCEEDED(CoCreateInstance(CLSID_TaskbarList, nullptr, CLSCTX_INPROC_SERVER,
+                                           IID_PPV_ARGS(&tb))) && tb) {
+                if (SUCCEEDED(tb->HrInit())) m_taskbar = tb;
+                else tb->Release();
+            }
+        }
+
+        // 从最小化恢复并切换到前台。后台进程直接 SetForegroundWindow 会被前台锁拦截，
+        // 这里短暂挂接当前前台窗口的输入线程再置前，随后立即解除。
+        if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+        else ShowWindow(hwnd, SW_SHOW);
+        const HWND fg = GetForegroundWindow();
+        const DWORD fgThread = fg ? GetWindowThreadProcessId(fg, nullptr) : 0;
+        const DWORD curThread = GetCurrentThreadId();
+        const bool attached = (fgThread && fgThread != curThread
+                               && AttachThreadInput(curThread, fgThread, TRUE));
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+        SetActiveWindow(hwnd);
+        if (attached) AttachThreadInput(curThread, fgThread, FALSE);
+
+        // 任务栏按钮闪烁 + 红色错误进度
+        FLASHWINFO fi{};
+        fi.cbSize = sizeof(fi);
+        fi.hwnd = hwnd;
+        fi.dwFlags = FLASHW_ALL | FLASHW_TIMERNOFG;
+        fi.uCount = 0;
+        fi.dwTimeout = 0;
+        FlashWindowEx(&fi);
+
+        m_active = true;
+        m_redOn = true;
+        applyRed(true);
+        m_elapsed.restart();
+        m_blinkTimer.start();
+
+        qInfo() << QStringLiteral("[崩溃提醒] 启动器已切到前台，任务栏开始闪红（错误态接口=%1）")
+                       .arg(m_taskbar != nullptr ? QStringLiteral("可用") : QStringLiteral("不可用"));
+    }
+
+    void clear()
+    {
+        if (!m_active && !m_taskbar) return;
+        m_blinkTimer.stop();
+        if (m_hwnd && m_taskbar) {
+            m_taskbar->SetProgressState(m_hwnd, TBPF_NOPROGRESS);
+            m_taskbar->SetProgressValue(m_hwnd, 0, 100);
+        }
+        if (m_hwnd) {
+            FLASHWINFO fi{};
+            fi.cbSize = sizeof(fi);
+            fi.hwnd = m_hwnd;
+            fi.dwFlags = FLASHW_STOP;
+            FlashWindowEx(&fi);
+        }
+        if (m_taskbar) {
+            m_taskbar->Release();
+            m_taskbar = nullptr;
+        }
+        if (m_active)
+            qInfo() << QStringLiteral("[崩溃提醒] 用户已确认，停止任务栏闪红");
+        if (m_comOwned) {
+            CoUninitialize();
+            m_comOwned = false;
+            m_comTried = false;
+        }
+        m_hwnd = nullptr;
+        m_active = false;
+        m_redOn = false;
+    }
+
+private:
+    void applyRed(bool red)
+    {
+        if (!m_taskbar || !m_hwnd) return;
+        if (red) {
+            m_taskbar->SetProgressState(m_hwnd, TBPF_ERROR);
+            m_taskbar->SetProgressValue(m_hwnd, 1, 1);
+        } else {
+            m_taskbar->SetProgressState(m_hwnd, TBPF_NOPROGRESS);
+        }
+    }
+
+    QTimer m_blinkTimer;
+    QElapsedTimer m_elapsed;
+    HWND m_hwnd = nullptr;
+    ITaskbarList3* m_taskbar = nullptr;
+    bool m_active = false;
+    bool m_redOn = false;
+    bool m_comTried = false;
+    bool m_comOwned = false;
+};
+
+} // namespace
 #endif
 
 #include "utils/logger.h"
@@ -865,6 +1004,13 @@ int main(int argc, char *argv[])
     const QString uiNextDensity = argumentValue(QStringLiteral("--ui-next-density"));
     const QStringList uiNextSize = argumentValue(QStringLiteral("--ui-next-size")).split(QLatin1Char('x'));
     // QML engine
+    // 运行中游戏崩溃时的前台提醒（任务栏闪红）。仅 Windows 有效。
+    QObject* crashAlertObj = nullptr;
+#ifdef Q_OS_WIN
+    CrashTaskbarAlert crashAlert;
+    crashAlertObj = &crashAlert;
+#endif
+
     QQmlApplicationEngine engine;
 
     // Appearance 单例（QML_SINGLETON）。它只承担 mode / density / reducedMotion 与非颜色令牌；
@@ -911,9 +1057,25 @@ int main(int argc, char *argv[])
     // Set target window + measure first frame render
     QElapsedTimer* pStartupTimer = &startupTimer;
     QObject::connect(&engine, &QQmlApplicationEngine::objectCreated,
-        &app, [taskbarFilter, pStartupTimer, ssServer, splash](QObject* obj, const QUrl&) {
+        &app, [taskbarFilter, pStartupTimer, ssServer, splash, backend, crashAlertObj](QObject* obj, const QUrl&) {
             QQuickWindow* win = qobject_cast<QQuickWindow*>(obj);
             if (!win) return;
+
+#ifdef Q_OS_WIN
+            // 游戏崩溃 → 启动器切到前台 + 任务栏闪红；用户点「好的」确认后停止。
+            auto* crashAlert = static_cast<CrashTaskbarAlert*>(crashAlertObj);
+            QObject::connect(backend, &ShadowBackend::gameCrashDetected, win,
+                             [crashAlert, win](const QVariantMap&) {
+                if (crashAlert) crashAlert->trigger(win);
+            });
+            QObject::connect(backend, &ShadowBackend::crashNoticeAcknowledged, win,
+                             [crashAlert]() {
+                if (crashAlert) crashAlert->clear();
+            });
+#else
+            Q_UNUSED(backend);
+            Q_UNUSED(crashAlertObj);
+#endif
 
             // ── 和封面窗对齐位置 ──
             // 主窗口没显式定位时由窗口系统摆，中心和封面窗未必重合；差几像素，

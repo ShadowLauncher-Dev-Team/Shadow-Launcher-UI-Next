@@ -186,6 +186,11 @@ signals:
     void crashAnalysisStarted();
     /// Emitted when async crash analysis completes
     void crashAnalysisReady(const QVariantMap& report);
+    /// 运行中的游戏被确认崩溃：立即通知界面弹出崩溃提示（此时 report 只含事实摘要，
+    /// analyzing=true；完整推断稍后由 gameCrashAnalysisReady 补上）。
+    void gameCrashDetected(const QVariantMap& notice);
+    /// 运行中崩溃的完整分析结果（与 notice 的 noticeId 对应）。
+    void gameCrashAnalysisReady(const QVariantMap& report);
     void isRunningChanged();
     void runningCountChanged();
     void logMessage(const QString& msg);
@@ -220,6 +225,34 @@ private:
     void handleLaunchFinished(Launcher* launcher, bool success, const QString& errorMsg);
     void writeLauncherProfilesJson();  // 写入官方启动器兼容的认证信息
     void runCrashAnalysis();           // async analysis worker (singleShot)
+
+    // ── 运行中崩溃监测（v3）──
+    struct RuntimeCrashRequest {
+        quint64 noticeId = 0;
+        QString runDir;
+        QStringList recentOutput;
+        QString launcherLogPath;
+        QString jvmFullLogPath;
+        QString versionId;
+        qint64 startedAtMs = 0;
+        int exitCode = 0;
+        bool exitCrashed = false;
+        bool exitCodeKnown = true;
+        bool processAlive = false;
+        QString trigger;
+    };
+    void ensureCrashWatch();
+    void onCrashWatchTick();
+    void beginRuntimeCrash(Launcher* launcher, const QString& artifactPath,
+                           int exitCode, bool exitCrashed, bool exitCodeKnown,
+                           bool processAlive, const QString& trigger);
+    void runRuntimeCrashAnalysis(const RuntimeCrashRequest& req);
+    QTimer* m_crashWatch = nullptr;
+    quint64 m_crashSeq = 0;
+    quint64 m_runtimeNoticeId = 0;
+    qint64 m_launchAttemptMs = 0;
+    QString m_crashRunDir;     // 最近一次分析使用的游戏运行目录（导出/清理锚点）
+    QString m_crashExportDir;  // 分析快照目录
 
     // ── 启动阶段管线 ──
     void buildLaunchPipeline();      // 每次启动重建节点（顺序与 runNextCheck 的 case 0..6 对应）

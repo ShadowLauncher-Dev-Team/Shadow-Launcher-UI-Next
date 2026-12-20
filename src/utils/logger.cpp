@@ -82,6 +82,7 @@ static QByteArray g_digestBuf;                 // 待写入的 errors.log
 static constexpr int kLogBufFlushBytes = 16 * 1024;
 static constexpr int kDigestBufFlushBytes = 4 * 1024;
 static bool g_slowLogReported = false;
+static QString g_currentLogPath;
 
 static QString logDirPath(const QString& exeDir)
 {
@@ -294,8 +295,10 @@ static void openSessionLog(const QString& exeDir)
     if (!g_logFile->open(QIODevice::WriteOnly | QIODevice::Text | QIODevice::Truncate)) {
         delete g_logFile;
         g_logFile = nullptr;
+        g_currentLogPath.clear();
         return;
     }
+    g_currentLogPath = g_logFile->fileName();
     g_bytesWritten = 0;
     g_sizeLimitHit = false;
     writeSessionHeader(exeDir);
@@ -497,6 +500,11 @@ bool suppressUrlLog()
             qCInfo(logApp) << QStringLiteral("[SUPPRESS] URL日志已禁用 (SHADOW_SUPPRESS_URL_LOG=1)");
     }
     return cached == 1;
+}
+
+QString currentLogFilePath()
+{
+    return g_currentLogPath;
 }
 
 } // namespace ShadowLauncher

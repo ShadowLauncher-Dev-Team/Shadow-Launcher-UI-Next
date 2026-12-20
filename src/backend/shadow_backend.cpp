@@ -733,6 +733,27 @@ ShadowBackend::ShadowBackend(QObject* parent)
                 emit crashAnalyzingChanged();
                 emit crashAnalysisReady(report);
             });
+    // ── 运行中崩溃 → 崩溃提示弹窗 ──
+    connect(m_launch, &LaunchBackend::gameCrashDetected,
+            this, [this](const QVariantMap& notice) {
+                m_runtimeCrashNoticeId = notice.value(QStringLiteral("noticeId")).toULongLong();
+                m_lastCrash = notice;
+                m_crashAnalyzing = true;
+                emit crashReportChanged();
+                emit crashAnalyzingChanged();
+                emit gameCrashDetected(notice);
+            });
+    connect(m_launch, &LaunchBackend::gameCrashAnalysisReady,
+            this, [this](const QVariantMap& report) {
+                const quint64 id = report.value(QStringLiteral("noticeId")).toULongLong();
+                if (id == m_runtimeCrashNoticeId) {
+                    m_lastCrash = report;
+                    m_crashAnalyzing = false;
+                    emit crashReportChanged();
+                    emit crashAnalyzingChanged();
+                }
+                emit gameCrashAnalysisReady(report);
+            });
     connect(m_launch, &LaunchBackend::launchRepairsChanged,
             this, &ShadowBackend::launchRepairsChanged);
     connect(m_launch, &LaunchBackend::isRunningChanged,
@@ -2780,6 +2801,10 @@ void ShadowBackend::openPath(const QString& path) {
 
 void ShadowBackend::cleanupCrashArtifacts() {
     if (m_launch) m_launch->cleanupCrashArtifacts();
+}
+
+void ShadowBackend::acknowledgeCrashNotice() {
+    emit crashNoticeAcknowledged();
 }
 
 bool ShadowBackend::openSavesFolder(const QString& versionId) {

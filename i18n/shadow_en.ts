@@ -10679,4 +10679,91 @@ and any loader version of the same name goes with it. This cannot be undone.</tr
         <translation>Got it</translation>
     </message>
 </context>
+<context>
+    <name>CrashDialog</name>
+    <message>
+        <source>暂时无法从现有日志推断出明确原因，可导出完整报告进一步排查。</source>
+        <translation>No clear cause could be inferred from the available logs. Export the full report for further investigation.</translation>
+    </message>
+    <message>
+        <source>正在分析</source>
+        <translation>Analyzing</translation>
+    </message>
+    <message>
+        <source>可能原因</source>
+        <translation>Likely cause</translation>
+    </message>
+    <message>
+        <source>原因未知</source>
+        <translation>Cause unknown</translation>
+    </message>
+    <message>
+        <source>正在查找…</source>
+        <translation>Looking…</translation>
+    </message>
+    <message>
+        <source>未生成（依据游戏日志）</source>
+        <translation>Not generated (based on game log)</translation>
+    </message>
+    <message>
+        <source>未生成</source>
+        <translation>Not generated</translation>
+    </message>
+    <message>
+        <source>游戏版本</source>
+        <translation>Game version</translation>
+    </message>
+    <message>
+        <source>发生时间</source>
+        <translation>Time</translation>
+    </message>
+    <message>
+        <source>进程状态</source>
+        <translation>Process state</translation>
+    </message>
+    <message>
+        <source>崩溃日志</source>
+        <translation>Crash log</translation>
+    </message>
+    <message>
+        <source>已导出：%1</source>
+        <translation>Exported: %1</translation>
+    </message>
+    <message>
+        <source>导出失败</source>
+        <translation>Export failed</translation>
+    </message>
+    <message>
+        <source>游戏崩溃了</source>
+        <translation>Game crashed</translation>
+    </message>
+    <message>
+        <source>游戏崩溃事实说明</source>
+        <translation>What happened</translation>
+    </message>
+    <message>
+        <source>可能原因推断</source>
+        <translation>Likely cause</translation>
+    </message>
+    <message>
+        <source>正在分析日志…</source>
+        <translation>Analyzing logs…</translation>
+    </message>
+    <message>
+        <source>正在导出…</source>
+        <translation>Exporting…</translation>
+    </message>
+    <message>
+        <source>整合导出</source>
+        <translation>Export bundle</translation>
+    </message>
+    <message>
+        <source>打开文件夹</source>
+        <translation>Open folder</translation>
+    </message>
+    <message>
+        <source>好的</source>
+        <translation>OK</translation>
+    </message>
+</context>
 </TS>

@@ -39,6 +39,16 @@ QVariantMap CrashReport::toVariantMap() const
     report[QStringLiteral("reportFilePath")] = reportFilePath;
     report[QStringLiteral("exportDir")] = exportDir;
     report[QStringLiteral("reportTooLong")] = reportTooLong;
+    report[QStringLiteral("possibleCauses")] = possibleCauses;
+    report[QStringLiteral("inferenceFallback")] = inferenceFallback;
+    report[QStringLiteral("hasInference")] = !possibleCauses.isEmpty();
+    report[QStringLiteral("gameVersion")] = gameVersion;
+    report[QStringLiteral("exitCode")] = exitCode;
+    report[QStringLiteral("exitCrashed")] = exitCrashed;
+    report[QStringLiteral("exitCodeKnown")] = exitCodeKnown;
+    report[QStringLiteral("processAlive")] = processAlive;
+    report[QStringLiteral("runtime")] = runtime;
+    report[QStringLiteral("exitSummary")] = exitSummary;
     return report;
 }
 
@@ -60,6 +70,12 @@ QList<CrashRule> CrashDetector::rules()
     // NOTE: regexes are QRegularExpression (PCRE) syntax, compatible with
     // the Java patterns used in 主流启动器's CrashReportAnalyzer.
     static const QList<CrashRule> kRules = {
+        { QStringLiteral("DEBUG_CRASH"),
+          QStringLiteral(R"(Manually triggered debug crash)"),
+          {},
+          tr("这是由游戏内调试快捷键（默认长按 F3+C 约 10 秒）手动触发的调试崩溃，并非游戏或模组故障。正常重新启动游戏即可。"),
+          tr("手动触发的调试崩溃") },
+
         { QStringLiteral("OPENJ9"),
           QStringLiteral(R"((Open J9 is not supported|OpenJ9 is incompatible|\.J9VMInternals\.))"),
           {},
@@ -564,7 +580,106 @@ void pruneOldRuns(const QString& base, int keep)
     }
 }
 
+// 文件时间与「本次会话开始时间」的容差：杀毒/文件系统时间戳偶尔有 1~2 秒误差，
+// 但旧会话留下的报告通常早得多，2 秒足够把两者分开。
+constexpr qint64 kFreshToleranceMs = 2000;
+
+qint64 freshCutoffMs(qint64 sessionStartMs)
+{
+    return sessionStartMs > 0 ? sessionStartMs - kFreshToleranceMs : 0;
+}
+
+bool fileIsFresh(const QString& path, qint64 sessionStartMs)
+{
+    QFileInfo fi(path);
+    if (!fi.exists() || !fi.isFile()) return false;
+    if (sessionStartMs <= 0) return true;
+    return fi.lastModified().toMSecsSinceEpoch() >= freshCutoffMs(sessionStartMs);
+}
+
+bool isCrashReportName(const QString& fileName)
+{
+    return (fileName.startsWith(QLatin1String("crash-")) && fileName.endsWith(QLatin1String(".txt")))
+        || (fileName.startsWith(QLatin1String("fml-crash-")) && fileName.endsWith(QLatin1String(".txt")));
+}
+
+/// 读取文件尾部（用于推断：只看崩溃前最近的上下文，不让几小时前的旧异常误导判断）。
+QString readTailText(const QString& path, int maxLines = 300, qint64 maxBytes = 512 * 1024)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    const qint64 size = f.size();
+    const qint64 start = qMax<qint64>(0, size - maxBytes);
+    if (start > 0) f.seek(start);
+    QString text = QString::fromUtf8(f.readAll());
+    f.close();
+    if (start > 0) {
+        const int nl = text.indexOf(QLatin1Char('\n'));
+        if (nl >= 0) text.remove(0, nl + 1);
+    }
+    if (maxLines <= 0) return text;
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    if (lines.size() <= maxLines) return text;
+    return lines.mid(lines.size() - maxLines).join(QLatin1Char('\n'));
+}
+
+QString readWholeText(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    const QString text = QString::fromUtf8(f.readAll());
+    f.close();
+    return text;
+}
+
 } // namespace
+
+// ============================================================
+// Fresh crash artifact lookup (runtime monitoring / analysis)
+// ============================================================
+
+QString CrashDetector::findCrashArtifact(const QString& gameDir, qint64 sessionStartMs,
+                                         const QString& hsErrOverridePath)
+{
+    QString bestPath;
+    qint64 bestMs = -1;
+    const qint64 cutoff = freshCutoffMs(sessionStartMs);
+    const auto consider = [&](const QString& path) {
+        if (path.isEmpty()) return;
+        QFileInfo fi(path);
+        if (!fi.exists() || !fi.isFile() || fi.size() <= 0) return;
+        const qint64 ms = fi.lastModified().toMSecsSinceEpoch();
+        if (cutoff > 0 && ms < cutoff) return;
+        if (ms > bestMs) {
+            bestMs = ms;
+            bestPath = fi.absoluteFilePath();
+        }
+    };
+
+    if (!gameDir.isEmpty()) {
+        QDir crashDir(gameDir + QStringLiteral("/crash-reports"));
+        if (crashDir.exists()) {
+            const QFileInfoList entries = crashDir.entryInfoList(
+                { QStringLiteral("crash-*.txt"), QStringLiteral("fml-crash-*.txt") },
+                QDir::Files | QDir::NoDotAndDotDot, QDir::Time);
+            for (const QFileInfo& fi : entries) {
+                if (isCrashReportName(fi.fileName()))
+                    consider(fi.absoluteFilePath());
+            }
+        }
+        QDir rootDir(gameDir);
+        if (rootDir.exists()) {
+            const QFileInfoList entries = rootDir.entryInfoList(
+                { QStringLiteral("hs_err_pid*.log") },
+                QDir::Files | QDir::NoDotAndDotDot, QDir::Time);
+            for (const QFileInfo& fi : entries)
+                consider(fi.absoluteFilePath());
+        }
+    }
+    if (!hsErrOverridePath.isEmpty() && QFileInfo(hsErrOverridePath).fileName().startsWith(QLatin1String("hs_err_pid")))
+        consider(hsErrOverridePath);
+    return bestPath;
+}
 
 QStringList CrashDetector::collectLogFiles(const QString& gameDir)
 {
@@ -582,9 +697,11 @@ QStringList CrashDetector::collectLogFiles(const QString& gameDir)
     // 1. crash-reports/*.txt (Minecraft crash reports)
     QDir crashDir(gameDir + QStringLiteral("/crash-reports"));
     if (crashDir.exists()) {
-        for (const QFileInfo& fi : crashDir.entryInfoList({ QStringLiteral("crash-*.txt") },
+        for (const QFileInfo& fi : crashDir.entryInfoList({ QStringLiteral("crash-*.txt"),
+                                                            QStringLiteral("fml-crash-*.txt") },
                                                           QDir::Files | QDir::NoDotAndDotDot, QDir::Time))
-            addFile(fi.absoluteFilePath());
+            if (isCrashReportName(fi.fileName()))
+                addFile(fi.absoluteFilePath());
     }
 
     // 2. hs_err_pid*.log in game dir root
@@ -641,60 +758,78 @@ CrashReport CrashDetector::scanLatestCrash(const QString& gameDir)
 CrashReport CrashDetector::analyzeCrash(const QString& gameDir,
                                         const QStringList& latestOutput,
                                         const QString& launcherLogPath,
-                                        const QString& precheckReason)
+                                        const QString& precheckReason,
+                                        const CrashSessionInfo& info)
 {
     CrashReport r;
     qCInfo(logLaunch) << QStringLiteral("[崩溃分析] 开始完整分析 目录=%1").arg(gameDir);
+
+    r.gameVersion = info.gameVersion;
+    r.exitCode = info.exitCode;
+    r.exitCrashed = info.exitCrashed;
+    r.exitCodeKnown = info.exitCodeKnown;
+    r.processAlive = info.processAlive;
+    r.runtime = info.runtime;
+    // 标准说辞：任何路径下都必须有可显示的结论，绝不能留空导致界面异常。
+    r.inferenceFallback = tr("暂时无法从现有日志推断出明确原因，可导出完整报告进一步排查。");
+
+    // 进程状态：只陈述本次会话观测到的事实
+    if (info.runtime) {
+        if (info.processAlive) {
+            r.exitSummary = tr("仍在运行（停在崩溃界面）");
+        } else if (!info.exitCodeKnown) {
+            r.exitSummary = tr("已退出（退出码未知）");
+        } else if (info.exitCrashed) {
+            r.exitSummary = info.exitCode != 0
+                ? tr("异常终止（退出码 %1）").arg(info.exitCode)
+                : tr("异常终止");
+        } else if (info.exitCode != 0) {
+            r.exitSummary = tr("已退出（退出码 %1）").arg(info.exitCode);
+        } else {
+            r.exitSummary = tr("已退出（退出码 0）");
+        }
+    } else if (info.trigger == QLatin1String("precheck")) {
+        r.exitSummary = tr("未启动（启动前检查未通过）");
+    } else {
+        r.exitSummary = tr("未能启动");
+    }
 
     // ── 1. Collect logs ──
     r.collectedLogs = collectLogFiles(gameDir);
     if (!launcherLogPath.isEmpty() && QFileInfo::exists(launcherLogPath))
         r.collectedLogs.append(launcherLogPath);
 
-    // ── 2. Parse the primary crash source (newest crash report / hs_err) ──
+    // ── 2. Parse the primary crash source（只认本次会话产生的证据）──
     CrashReport parsed;
-    {
-        QDir crashDir(gameDir + QStringLiteral("/crash-reports"));
-        if (crashDir.exists()) {
-            auto entries = crashDir.entryInfoList({ QStringLiteral("crash-*.txt") },
-                                                  QDir::Files | QDir::NoDotAndDotDot, QDir::Time);
-            if (!entries.isEmpty())
-                parsed = parseMinecraftCrash(entries.first().absoluteFilePath());
-        }
-        if (!parsed.isValid) {
-            QDir rootDir(gameDir);
-            auto entries = rootDir.entryInfoList({ QStringLiteral("hs_err_pid*.log") },
-                                                 QDir::Files | QDir::NoDotAndDotDot, QDir::Time);
-            if (!entries.isEmpty())
-                parsed = parseJvmCrash(entries.first().absoluteFilePath());
-        }
-        if (!parsed.isValid) {
-            // No crash report file — try latest.log
-            QFileInfo latestLog(gameDir + QStringLiteral("/logs/latest.log"));
-            if (latestLog.exists()) {
-                QFile f(latestLog.absoluteFilePath());
-                if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-                    QTextStream in(&f);
-                    const QString content = in.readAll();
-                    f.close();
-                    parsed.type = QStringLiteral("log");
-                    parsed.filePath = latestLog.absoluteFilePath();
-                    parsed.timestamp = latestLog.lastModified();
-                    // Find last ERROR/FATAL line as reason.
-                    // 原正则 (ERROR|FATAL)\].*? 是惰性量词、又没开 DotMatchesEverything：
-                    // ".*?" 允许零长度，每条匹配只剩 "ERROR]" 这几个字符。
-                    static const QRegularExpression errRe(
-                        QStringLiteral(R"((ERROR|FATAL)\][^\n]*)"));
-                    QStringList reasons;
-                    auto it = errRe.globalMatch(content);
-                    while (it.hasNext() && reasons.size() < 5)
-                        reasons.append(it.next().captured(0).trimmed());
-                    parsed.reason = reasons.isEmpty() ? tr("游戏异常退出（日志中未找到明确错误）")
-                                                      : reasons.join(QStringLiteral(" | "));
-                    parsed.description = tr("游戏进程异常退出，已从日志中提取错误信息");
-                    parsed.isValid = true;
-                }
-            }
+    bool parsedLogWithoutErrors = false;
+    const QString freshArtifact = findCrashArtifact(gameDir, info.startedAtMs);
+    if (!freshArtifact.isEmpty()) {
+        if (QFileInfo(freshArtifact).fileName().startsWith(QLatin1String("hs_err_pid")))
+            parsed = parseJvmCrash(freshArtifact);
+        else
+            parsed = parseMinecraftCrash(freshArtifact);
+    }
+    const QString latestLogPath = gameDir + QStringLiteral("/logs/latest.log");
+    if (!parsed.isValid && fileIsFresh(latestLogPath, info.startedAtMs)) {
+        QFileInfo latestLog(latestLogPath);
+        const QString content = readWholeText(latestLogPath);
+        if (!content.isEmpty()) {
+            parsed.type = QStringLiteral("log");
+            parsed.filePath = latestLog.absoluteFilePath();
+            parsed.timestamp = latestLog.lastModified();
+            // 取最近的 ERROR/FATAL 行作为直接报错（不是原因推断）
+            static const QRegularExpression errRe(
+                QStringLiteral(R"((ERROR|FATAL)\][^\n]*)"));
+            QStringList reasons;
+            auto it = errRe.globalMatch(content);
+            while (it.hasNext() && reasons.size() < 5)
+                reasons.append(it.next().captured(0).trimmed());
+            parsedLogWithoutErrors = reasons.isEmpty();
+            parsed.reason = parsedLogWithoutErrors
+                ? tr("游戏异常退出（日志中未找到明确错误）")
+                : reasons.join(QStringLiteral(" | "));
+            parsed.description = tr("游戏进程异常退出，已从日志中提取错误信息");
+            parsed.isValid = true;
         }
     }
 
@@ -705,16 +840,34 @@ CrashReport CrashDetector::analyzeCrash(const QString& gameDir,
         r.filePath = parsed.filePath;
         r.timestamp = parsed.timestamp;
         r.suspectedMods = parsed.suspectedMods;
+        // latest.log 里没有 ERROR/FATAL 行，但游戏进程最后输出里有明确异常
+        // （例如 JVM 的 Terminating due to java.lang.OutOfMemoryError）：用真实的错误行作为直接报错。
+        if (parsedLogWithoutErrors && !latestOutput.isEmpty()) {
+            const QStringList errLines =
+                latestOutput.join(QLatin1Char('\n')).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+            for (int i = errLines.size() - 1; i >= 0; --i) {
+                const QString line = errLines.at(i).trimmed();
+                if (line.contains(QLatin1String("OutOfMemoryError"))
+                    || line.contains(QLatin1String("Exception"))
+                    || line.contains(QLatin1String("ERROR]"))
+                    || line.contains(QLatin1String("FATAL]"))) {
+                    r.reason = line;
+                    break;
+                }
+            }
+        }
     } else if (!latestOutput.isEmpty()) {
-        // 无崩溃报告/latest.log，但有游戏进程输出（同主流启动器：规则引擎直接跑进程输出）。
-        // 典型场景：Java 不匹配/版本过高等启动即退出，唯一诊断源就是 JVM stdout/stderr。
+        // 无崩溃报告/游戏日志，但有游戏进程输出（JVM 不匹配/版本过高等启动即退出的典型场景）
         const QString raw = latestOutput.join(QLatin1Char('\n'));
         r.type = QStringLiteral("log");
-        r.reason = tr("游戏进程异常退出（未找到崩溃报告，依据 JVM 输出分析）");
-        r.description = tr("游戏在启动阶段退出。以下基于游戏进程最后输出进行规则分析。");
+        r.reason = info.runtime
+            ? tr("游戏异常退出（未找到崩溃报告，依据 JVM 输出分析）")
+            : tr("游戏进程异常退出（未找到崩溃报告，依据 JVM 输出分析）");
+        r.description = info.runtime
+            ? tr("游戏运行中异常退出，未找到崩溃报告或游戏日志，以下依据游戏进程最后输出分析。")
+            : tr("游戏在启动阶段退出。以下基于游戏进程最后输出进行规则分析。");
         r.isValid = true;
         r.jvmOutput = latestOutput;
-        // 提取最后一条 ERROR/异常行作为具体原因
         static const QRegularExpression errRe(
             QStringLiteral(R"((?m)^.*(ERROR|FATAL|Exception|Error).*$)"));
         QStringList errLines;
@@ -723,34 +876,60 @@ CrashReport CrashDetector::analyzeCrash(const QString& gameDir,
             errLines.append(it.next().captured(0).trimmed());
         if (!errLines.isEmpty())
             r.reason = errLines.last();
+    } else if (info.runtime) {
+        // 运行中的进程异常退出，但没有任何可读的崩溃报告/日志：事实就是事实，不编造原因。
+        r.type = QStringLiteral("exit");
+        if (info.processAlive) {
+            r.reason = tr("检测到游戏崩溃迹象，但未能读取到有效的崩溃报告");
+            r.description = tr("游戏进程仍在运行（可能停在崩溃界面），但崩溃报告为空或已被移除。");
+        } else if (info.exitCrashed) {
+            r.reason = info.exitCode != 0
+                ? tr("异常终止（退出码 %1，未生成崩溃报告）").arg(info.exitCode)
+                : tr("异常终止（未生成崩溃报告）");
+            r.description = tr("游戏异常退出，但未生成崩溃报告，也未找到可用的游戏日志。");
+        } else if (info.exitCodeKnown && info.exitCode != 0) {
+            r.reason = tr("游戏异常退出（退出码 %1，未生成崩溃报告）").arg(info.exitCode);
+            r.description = tr("游戏异常退出，但未生成崩溃报告，也未找到可用的游戏日志。");
+        } else {
+            r.reason = tr("游戏进程异常退出（未生成崩溃报告）");
+            r.description = tr("游戏异常退出，但未生成崩溃报告，也未找到可用的游戏日志。");
+        }
+        r.isValid = true;
     } else {
-        // 没有崩溃报告、也没有进程输出。启动前检查失败就是这种情况（Java 缺失、版本文件损坏）：
-        // 游戏根本没进去，所以不可能有 crash-reports。原来这里直接 return，
-        // 导致此类失败拿不到任何结论、也无从导出日志。
-        // 现在继续走规则引擎：启动器日志里的检查结果同样能被匹配到具体建议。
+        // 启动前检查失败（Java 缺失、版本文件损坏等）：游戏根本没进去，不会有新的崩溃报告
         r.type = QStringLiteral("precheck");
         r.reason = precheckReason.isEmpty()
             ? tr("启动在检查阶段被拦截")
             : precheckReason;
         r.description = tr("游戏进程没有启动。以下结论来自启动器日志与启动前检查结果。");
+        r.isValid = true;
     }
     r.isValid = true;
+    if (!r.timestamp.isValid()) {
+        r.timestamp = info.startedAtMs > 0
+            ? QDateTime::fromMSecsSinceEpoch(info.startedAtMs)
+            : QDateTime::currentDateTime();
+    }
 
-    // ── 3. Build analysis text = crash report + latest.log + process output ──
+    // ── 3. Build full analysis text（只纳入本次会话的日志，避免旧会话污染）──
     QString analysisText;
-    auto appendFileContent = [&analysisText](const QString& path, const QString& header) {
-        QFile f(path);
-        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            analysisText += QStringLiteral("\n\n===== %1: %2 =====\n")
-                                .arg(header, QFileInfo(path).fileName());
-            analysisText += QString::fromUtf8(f.readAll());
-            f.close();
-        }
+    auto appendFileContent = [&analysisText, &info](const QString& path, const QString& header) {
+        if (path.isEmpty() || !fileIsFresh(path, info.startedAtMs)) return;
+        const QString content = readWholeText(path);
+        if (content.isEmpty()) return;
+        analysisText += QStringLiteral("\n\n===== %1: %2 =====\n")
+                            .arg(header, QFileInfo(path).fileName());
+        analysisText += content;
     };
 
-    if (!r.filePath.isEmpty())
-        appendFileContent(r.filePath, QStringLiteral("崩溃报告"));
-    appendFileContent(gameDir + QStringLiteral("/logs/latest.log"), QStringLiteral("游戏日志"));
+    if (!r.filePath.isEmpty()) {
+        const QString primaryHeader = r.type == QLatin1String("minecraft") ? QStringLiteral("崩溃报告") :
+                                      r.type == QLatin1String("jvm") ? QStringLiteral("JVM 错误日志") :
+                                      QStringLiteral("游戏日志");
+        appendFileContent(r.filePath, primaryHeader);
+    }
+    if (r.filePath != latestLogPath)
+        appendFileContent(latestLogPath, QStringLiteral("游戏日志"));
     appendFileContent(gameDir + QStringLiteral("/logs/debug.log"), QStringLiteral("调试日志"));
 
     if (!latestOutput.isEmpty()) {
@@ -760,27 +939,51 @@ CrashReport CrashDetector::analyzeCrash(const QString& gameDir,
     }
     r.analysisText = analysisText;
 
-    // ── 4. Run rule engine ──
-    r.matchedRules = matchRules(analysisText);
-    if (!r.matchedRules.isEmpty())
-        r.suggestions = suggestionsForRules(r.matchedRules);
+    // ── 4. Inference: only clearly matched rules count as a cause ──
+    // 推断文本只取「本次崩溃报告全文 + 游戏日志最近 300 行 + 进程最后 200 行输出」。
+    // 不拿整份 latest.log/debug.log 跑规则：几小时前某个模组捕获后打印的 ERROR
+    // 会让规则误命中（PCL 就出现过实际内存充足却提示内存不足的误报）。
+    QString evidenceText;
+    auto addEvidence = [&evidenceText](const QString& s) {
+        if (s.isEmpty()) return;
+        evidenceText += s;
+        if (!evidenceText.endsWith(QLatin1Char('\n')))
+            evidenceText += QLatin1Char('\n');
+    };
+    if (r.type == QLatin1String("minecraft") || r.type == QLatin1String("jvm"))
+        addEvidence(readTailText(r.filePath, 2000, 1024 * 1024));
+    if (fileIsFresh(latestLogPath, info.startedAtMs))
+        addEvidence(readTailText(latestLogPath, 300));
+    if (!latestOutput.isEmpty())
+        addEvidence(latestOutput.mid(qMax(0, latestOutput.size() - 200)).join(QLatin1Char('\n')));
 
-    // 预检失败很少能命中规则：规则库针对的是崩溃特征（OOM、mod 冲突…），
-    // 而“版本 jar 不存在”这类错误本身就是结论。但面板上总得有一句
-    // “下一步该做什么”，否则用户只看到一个红色原因就没下文了。
+    r.matchedRules = matchRules(evidenceText);
+
+    // 弱规则只是复述「出错了」，不能算「可能原因」；只命中弱规则时按无法推断处理。
+    static const QSet<QString> kWeakRules = {
+        QStringLiteral("FORGE_ERROR"),
+        QStringLiteral("FABRIC_WARNINGS"),
+    };
+    for (const CrashRule& rule : rules()) {
+        if (!r.matchedRules.contains(rule.id) || kWeakRules.contains(rule.id))
+            continue;
+        r.possibleCauses.append(rule.title);
+        r.suggestions.append(rule.suggestion);
+    }
+
+    // 预检失败很少能命中规则：原因本身（precheckReason）已经写在上面。
+    // 这里仍给启动浮层的失败面板补上下一步提示（弹窗在无法推断时只显示标准说辞）。
     if (r.type == QLatin1String("precheck") && r.suggestions.isEmpty()) {
         r.suggestions << tr("请先根据上方原因检查对应文件；完整日志可用「导出日志」打包");
         r.suggestions << tr("若是 Java 相关问题，可前往「设置 → Java」或使用一键安装");
     }
 
     // ── 4b. 动态 Java 版本建议（适配新版 MC：class file version 直接换算所需 Java）──
-    // TOO_OLD_JAVA 捕获 class file version（如 69.0 = Java 25），写死的
-    // “1.17+ 需要 Java 17/21”已过时——按实际版本给出准确建议。
     if (r.matchedRules.contains(QLatin1String("TOO_OLD_JAVA"))) {
         static const QRegularExpression classVerRe(
             QStringLiteral(R"(UnsupportedClassVersionError: .*? version (\d+)\.0)"),
             QRegularExpression::CaseInsensitiveOption);
-        const QRegularExpressionMatch cm = classVerRe.match(analysisText);
+        const QRegularExpressionMatch cm = classVerRe.match(evidenceText);
         if (cm.hasMatch()) {
             bool ok = false;
             const int classVer = cm.captured(1).toInt(&ok);
@@ -789,25 +992,17 @@ CrashReport CrashDetector::analyzeCrash(const QString& gameDir,
                 const QString dyn = tr("Java 版本过低：游戏/模组需要 Java %1（class file %2.0）。"
                                        "请在「设置 → Java」安装 Java %1，或使用一键安装。")
                                         .arg(needJava).arg(classVer);
-                // 替换写死的 TOO_OLD_JAVA 建议（保留其他建议）
                 for (int i = 0; i < r.suggestions.size(); ++i) {
                     if (r.suggestions[i].contains(tr("1.17+ 需要 Java")))
                         r.suggestions[i] = dyn;
                 }
-                if (!r.suggestions.contains(dyn))
-                    r.suggestions.prepend(dyn);
             }
         }
     }
 
     // ── 5. Stack-trace keyword analysis (suspected mods) ──
-    if (r.type == QLatin1String("minecraft")) {
-        QString crashContent;
-        QFile f(r.filePath);
-        if (f.open(QIODevice::ReadOnly | QIODevice::Text)) {
-            crashContent = QString::fromUtf8(f.readAll());
-            f.close();
-        }
+    if (r.type == QLatin1String("minecraft") && fileIsFresh(r.filePath, info.startedAtMs)) {
+        const QString crashContent = readWholeText(r.filePath);
         if (!crashContent.isEmpty()) {
             for (const QString& kw : findKeywordsFromCrashReport(crashContent)) {
                 if (!r.suspectedMods.contains(kw))
@@ -816,17 +1011,19 @@ CrashReport CrashDetector::analyzeCrash(const QString& gameDir,
         }
     }
 
-    // ── 6. Export logs + write report if too long ──
-    const int kInlineLimit = 6000;  // chars — beyond this, write to file
-    const bool hasSuggestions = !r.suggestions.isEmpty();
-    const bool hasMods = !r.suspectedMods.isEmpty();
-    r.reportTooLong = r.analysisText.size() > kInlineLimit || hasSuggestions || hasMods;
+    // ── 6. Always snapshot logs + write report (dialog export needs both) ──
+    const int kInlineLimit = 6000;  // chars — beyond this, dialog shows summary only
+    r.reportTooLong = r.analysisText.size() > kInlineLimit
+                      || !r.suggestions.isEmpty() || !r.suspectedMods.isEmpty();
 
-    if (r.reportTooLong) {
+    {
         QString base = gameDir + QStringLiteral("/crash-analysis");
         QDir().mkpath(base);
         QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
         r.exportDir = base + QStringLiteral("/") + ts;
+        int suffix = 1;
+        while (QDir(r.exportDir).exists())
+            r.exportDir = base + QStringLiteral("/") + ts + QStringLiteral("-") + QString::number(++suffix);
         QDir().mkpath(r.exportDir);
 
         // Export collected logs（单文件上限 4MB，超出只保留尾部）
@@ -834,40 +1031,26 @@ CrashReport CrashDetector::analyzeCrash(const QString& gameDir,
             QFileInfo si(src);
             if (!si.exists()) continue;
             QString dst = r.exportDir + QStringLiteral("/") + si.fileName();
-            // avoid name collision with report file
-            if (si.fileName() == QLatin1String("analysis-report.md")) {
+            if (si.fileName() == QLatin1String("analysis-report.md"))
                 dst = r.exportDir + QStringLiteral("/source-") + si.fileName();
-            }
             copyLogCapped(src, dst);
         }
 
-        // Write analysis report
-        r.reportFilePath = r.exportDir + QStringLiteral("/analysis-report.md");
-        writeReport(r, r.reportFilePath);
-    } else if (!r.analysisText.isEmpty()) {
-        // 分析文本很短、也没建议/模组（典型：预检失败，只有启动器日志）。
-        // 原实现这时不写任何文件，于是「导出日志」打的 zip 里只有日志、
-        // 没有结论。结论文件必须始终存在；不预拷日志（exportLogs 导出时会打包）。
-        QString base = gameDir + QStringLiteral("/crash-analysis");
-        QDir().mkpath(base);
-        QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
-        r.exportDir = base + QStringLiteral("/") + ts;
-        QDir().mkpath(r.exportDir);
         r.reportFilePath = r.exportDir + QStringLiteral("/analysis-report.md");
         writeReport(r, r.reportFilePath);
     }
 
-    // 每次分析都会新建一个时间戳目录，这里只保留最近几次，
-    // 避免用户不导出就永远不清理。
     if (!r.exportDir.isEmpty())
         pruneOldRuns(QFileInfo(r.exportDir).absolutePath(), kKeepRuns);
 
-    qCInfo(logLaunch) << QStringLiteral("[崩溃分析] 完成 原因=%1 命中规则=%2 嫌疑模组=%3")
-                             .arg(r.reason)
+    qCInfo(logLaunch) << QStringLiteral("[崩溃分析] 完成 类型=%1 原因=%2 命中规则=%3 推断原因=%4 嫌疑模组=%5")
+                             .arg(r.type, r.reason)
                              .arg(r.matchedRules.size())
+                             .arg(r.possibleCauses.size())
                              .arg(r.suspectedMods.size());
     return r;
 }
+
 
 // ============================================================
 // Export logs
@@ -878,7 +1061,8 @@ QString CrashDetector::exportLogs(const QString& gameDir,
                                   const QString& launcherLogPath,
                                   const QStringList& recentJvmOutput,
                                   const QString& reportFilePath,
-                                  const QString& fullJvmLogPath)
+                                  const QString& fullJvmLogPath,
+                                  const QString& snapshotDir)
 {
     if (exportZipPath.isEmpty())
         return {};
@@ -893,8 +1077,9 @@ QString CrashDetector::exportLogs(const QString& gameDir,
     // 收集日志文件
     const QStringList logs = collectLogFiles(gameDir);
     const bool hasFullJvm = !fullJvmLogPath.isEmpty() && QFileInfo::exists(fullJvmLogPath);
+    const bool hasSnapshot = !snapshotDir.isEmpty() && QDir(snapshotDir).exists();
     if (logs.isEmpty() && launcherLogPath.isEmpty() && recentJvmOutput.isEmpty()
-        && reportFilePath.isEmpty() && !hasFullJvm) {
+        && reportFilePath.isEmpty() && !hasFullJvm && !hasSnapshot) {
         qCWarning(logLaunch) << "[崩溃分析] 没有可导出的日志";
         return {};
     }
@@ -902,60 +1087,64 @@ QString CrashDetector::exportLogs(const QString& gameDir,
     QZipWriter zip(exportZipPath);
     zip.setCompressionPolicy(QZipWriter::AlwaysCompress);
     int added = 0;
+    QSet<QString> addedNames;
+
+    const auto readCapped = [](const QString& path, qint64 maxBytes) -> QByteArray {
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) return {};
+        const qint64 size = f.size();
+        if (size > maxBytes) {
+            f.seek(size - maxBytes);
+            QByteArray note = QStringLiteral("[日志过大（%1 MB），仅保留最后 %2 MB]\n")
+                                  .arg(size / 1024 / 1024).arg(maxBytes / 1024 / 1024).toUtf8();
+            return note + f.readAll();
+        }
+        return f.readAll();
+    };
+    const auto addEntry = [&zip, &added, &addedNames](const QString& name, const QByteArray& data) {
+        if (name.isEmpty() || data.isEmpty() || addedNames.contains(name)) return;
+        addedNames.insert(name);
+        zip.addFile(name, data);
+        added++;
+    };
 
     // 1a. JVM 全量输出（用户要求：全输出保留为独立文件）
     if (hasFullJvm) {
-        QFile f(fullJvmLogPath);
-        if (f.open(QIODevice::ReadOnly)) {
-            const QByteArray all = f.readAll();
-            f.close();
-            if (!all.isEmpty()) {
-                zip.addFile(QStringLiteral("jvm-output.txt"), all);
-                added++;
-            }
-        }
+        addEntry(QStringLiteral("jvm-output.txt"), readCapped(fullJvmLogPath, 32LL * 1024 * 1024));
     }
 
     // 1b. JVM 最近输出截取（启动器捕获的异常相关部分，独立文件）
     if (!recentJvmOutput.isEmpty()) {
-        zip.addFile(QStringLiteral("jvm-output-recent.txt"),
-                    recentJvmOutput.join(QLatin1Char('\n')).toUtf8());
-        added++;
+        addEntry(QStringLiteral("jvm-output-recent.txt"),
+                 recentJvmOutput.join(QLatin1Char('\n')).toUtf8());
+    }
+
+    // 1c. 分析时的日志快照：保证导出内容与当时分析看到的一致，
+    //     即使之后玩家直接重启游戏、latest.log 被覆盖，也仍能导出这次崩溃的现场。
+    if (hasSnapshot) {
+        const QFileInfoList snapFiles = QDir(snapshotDir).entryInfoList(
+            QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
+        for (const QFileInfo& fi : snapFiles) {
+            if (fi.fileName() == QLatin1String("analysis-report.md"))
+                continue;
+            addEntry(fi.fileName(), readCapped(fi.absoluteFilePath(), 64LL * 1024 * 1024));
+        }
     }
 
     // 2. 崩溃报告 / hs_err / latest.log / debug.log
     for (const QString& src : logs) {
-        QFile f(src);
-        if (!f.open(QIODevice::ReadOnly))
-            continue;
-        const QByteArray data = f.readAll();
-        f.close();
-        if (data.isEmpty())
-            continue;
         // 顶层目录打平（仅文件名），避免路径嵌套
-        zip.addFile(QFileInfo(src).fileName(), data);
-        added++;
+        addEntry(QFileInfo(src).fileName(), readCapped(src, 64LL * 1024 * 1024));
     }
 
     // 3. 启动器日志
     if (!launcherLogPath.isEmpty() && QFileInfo::exists(launcherLogPath)) {
-        QFile f(launcherLogPath);
-        if (f.open(QIODevice::ReadOnly)) {
-            zip.addFile(QStringLiteral("launcher-log.txt"), f.readAll());
-            f.close();
-            added++;
-        }
+        addEntry(QStringLiteral("launcher-log.txt"), readCapped(launcherLogPath, 8LL * 1024 * 1024));
     }
 
     // 4. 启动器诊断结果（分析报告 markdown）
-    if (!reportFilePath.isEmpty() && QFileInfo::exists(reportFilePath)) {
-        QFile f(reportFilePath);
-        if (f.open(QIODevice::ReadOnly)) {
-            zip.addFile(QStringLiteral("analysis-report.md"), f.readAll());
-            f.close();
-            added++;
-        }
-    }
+    if (!reportFilePath.isEmpty() && QFileInfo::exists(reportFilePath))
+        addEntry(QStringLiteral("analysis-report.md"), readCapped(reportFilePath, 8LL * 1024 * 1024));
 
     zip.close();
     if (added == 0 || !QFile::exists(exportZipPath)) {
@@ -980,31 +1169,48 @@ bool CrashDetector::writeReport(const CrashReport& r, const QString& reportFileP
     QTextStream out(&f);
     out.setEncoding(QStringConverter::Utf8);
 
+    const QString typeText = r.type == QLatin1String("jvm") ? QStringLiteral("JVM 崩溃") :
+                             r.type == QLatin1String("minecraft") ? QStringLiteral("Minecraft 崩溃") :
+                             r.type == QLatin1String("precheck") ? QStringLiteral("启动前检查未通过") :
+                             r.type == QLatin1String("exit") ? QStringLiteral("游戏异常退出（未生成崩溃报告）") :
+                             QStringLiteral("游戏日志");
     out << "# Shadow Launcher 崩溃分析报告\n\n";
     out << "- 生成时间: " << QDateTime::currentDateTime().toString(QStringLiteral("yyyy-MM-dd HH:mm:ss")) << "\n";
-    out << "- 类型: " << (r.type == QLatin1String("jvm") ? QStringLiteral("JVM 崩溃") :
-                              r.type == QLatin1String("minecraft") ? QStringLiteral("Minecraft 崩溃") :
-                              r.type == QLatin1String("precheck") ? QStringLiteral("启动前检查未通过") :
-                              QStringLiteral("游戏日志")) << "\n";
-    out << "- 原因: " << r.reason << "\n";
-    out << "- 崩溃报告: " << (r.filePath.isEmpty() ? QStringLiteral("无") : r.filePath) << "\n\n";
-
-    if (!r.description.isEmpty()) {
-        out << "## 描述\n\n" << r.description << "\n\n";
+    out << "- 游戏版本: " << (r.gameVersion.isEmpty() ? QStringLiteral("未知") : r.gameVersion) << "\n";
+    out << "- 类型: " << typeText << "\n";
+    out << "- 崩溃时间: " << (r.timestamp.isValid()
+                                 ? r.timestamp.toString(QStringLiteral("yyyy-MM-dd HH:mm:ss"))
+                                 : QStringLiteral("未知")) << "\n";
+    out << "- 进程状态: " << (r.exitSummary.isEmpty() ? QStringLiteral("未知") : r.exitSummary) << "\n";
+    out << "- 直接报错: " << r.reason << "\n";
+    if (r.type == QLatin1String("minecraft") || r.type == QLatin1String("jvm")) {
+        out << "- 崩溃日志: " << r.filePath << "\n\n";
+    } else {
+        out << "- 崩溃日志: 无\n";
+        if (!r.filePath.isEmpty())
+            out << "- 游戏日志: " << r.filePath << "\n";
+        out << "\n";
     }
 
-    if (!r.matchedRules.isEmpty()) {
-        out << "## 命中的分析规则\n\n";
-        for (const CrashRule& rule : rules()) {
-            if (r.matchedRules.contains(rule.id)) {
-                out << "### " << rule.title << "\n\n";
-                out << rule.suggestion << "\n\n";
-            }
+    out << "## 游戏崩溃事实说明\n\n";
+    if (!r.description.isEmpty())
+        out << r.description << "\n\n";
+
+    out << "## 可能原因推断\n\n";
+    if (!r.possibleCauses.isEmpty()) {
+        for (int i = 0; i < r.possibleCauses.size(); ++i) {
+            out << "### " << (i + 1) << ". " << r.possibleCauses[i] << "\n\n";
+            if (i < r.suggestions.size())
+                out << r.suggestions[i] << "\n\n";
         }
+    } else {
+        out << (r.inferenceFallback.isEmpty()
+                    ? QStringLiteral("暂时无法从现有日志推断出明确原因，可导出完整报告进一步排查。")
+                    : r.inferenceFallback) << "\n\n";
     }
 
     if (!r.suspectedMods.isEmpty()) {
-        out << "## 疑似相关模组\n\n";
+        out << "## 崩溃堆栈中的相关名称\n\n";
         for (const QString& mod : r.suspectedMods)
             out << "- " << mod << "\n";
         out << "\n";

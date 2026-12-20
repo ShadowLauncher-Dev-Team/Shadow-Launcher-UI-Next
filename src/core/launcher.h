@@ -65,6 +65,11 @@ public:
     QStringList recentOutput(int maxLines = 300) const;
     /// Path of the full JVM output log (all stdout+stderr lines, overwritten per launch).
     QString jvmFullLogPath() const { return m_jvmFullLogPath; }
+    /// 本次启动实际使用的游戏运行目录（版本隔离时是 versions/<id>[/game]）。
+    QString versionGameDir() const { return m_versionGameDir; }
+    /// QProcess 退出信息：供 LaunchBackend 判断是否为异常崩溃（0 退出码不一定是正常退出）。
+    int lastExitCode() const { return m_lastExitCode; }
+    bool lastExitWasCrash() const { return m_lastExitWasCrash; }
 
     void setAuthInfo(const QString& username, const QString& uuid, const QString& accessToken, bool isOnline) {
         m_authName = username;
@@ -176,6 +181,9 @@ private:
     QString m_postExitCommand;        // 退出后命令
     bool m_is32BitJvm = false;        // Java 可执行文件是否为 32 位（-Xss 1m 补丁用）
     qint64 m_totalSystemMemoryMB = 0; // 系统物理内存（JIT 优化组阈值用）
+    int m_lastExitCode = 0;           // 最近一次进程退出码
+    bool m_lastExitWasCrash = false;  // QProcess::CrashExit（异常终止）
+    bool m_processErrorCrashed = false; // 已收到 errorOccurred(Crashed)，等 finished 统一收尾
 };
 
 

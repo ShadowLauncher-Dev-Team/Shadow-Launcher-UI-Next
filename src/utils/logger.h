@@ -40,4 +40,8 @@ void installFileLogger(const QString& exeDir);
 /// when set (cached on first call).
 bool suppressUrlLog();
 
+/// 本次启动会话实际写入的日志文件绝对路径（未初始化时返回空串）。
+/// 崩溃报告导出用它打包启动器日志，避免再按旧的「一天一个文件」规则猜错路径。
+QString currentLogFilePath();
+
 } // namespace ShadowLauncher

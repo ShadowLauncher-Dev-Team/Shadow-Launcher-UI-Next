@@ -354,6 +354,9 @@ void Launcher::start(const QString& versionId, const QString& javaPath, int maxM
     m_highPerfGpu = highPerfGpu;
     m_currentVersionId = versionId;
     m_cancelling = false;
+    m_lastExitCode = 0;
+    m_lastExitWasCrash = false;
+    m_processErrorCrashed = false;
 
     // ── 全量 JVM 输出日志：每次启动覆盖，stdout+stderr 全量落盘 ──
     // 崩溃分析导出时同时产出两份：jvm-output.txt（全量）+ jvm-output-recent.txt（截取）
@@ -837,7 +840,9 @@ bool Launcher::isMcOutputNoise(const QString& line) const
 
 void Launcher::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    Q_UNUSED(exitStatus)
+    m_lastExitCode = exitCode;
+    m_lastExitWasCrash = (exitStatus == QProcess::CrashExit);
+    m_processErrorCrashed = false;
 
     // 停止窗口标题持续覆盖
     if (m_titleTimer)
@@ -852,20 +857,31 @@ void Launcher::onProcessFinished(int exitCode, QProcess::ExitStatus exitStatus)
 
     if (m_cancelling) {
         emit launchFinished(true, QString());
-    } else if (exitCode == 0) {
-        emit launchFinished(true, QString());
-    } else {
-        QString msg = tr("Minecraft 异常退出 (退出码: %1)").arg(exitCode);
+    } else if (exitStatus == QProcess::CrashExit || exitCode != 0) {
+        // 退出码非 0 或异常终止都按异常退出上报；是否真的「崩溃」由 LaunchBackend
+        // 结合本次会话新生成的崩溃报告/日志再确认（0 退出码也可能伴随崩溃报告）。
+        QString msg = (exitCode != 0)
+            ? tr("Minecraft 异常退出 (退出码: %1)").arg(exitCode)
+            : tr("Minecraft 进程异常终止");
         emit launchFinished(false, msg);
+    } else {
+        emit launchFinished(true, QString());
     }
 }
 
 void Launcher::onProcessError(QProcess::ProcessError error)
 {
+    // Crashed 之后 QProcess 一定会再发 finished(CrashExit)：统一由 onProcessFinished
+    // 收尾，避免同一次崩溃触发两次 launchFinished（重复分析/重复弹窗）。
+    if (error == QProcess::Crashed) {
+        m_processErrorCrashed = true;
+        qCInfo(logLaunch) << QStringLiteral("[启动] 检测到游戏进程异常终止 PID=%1").arg(m_pid);
+        return;
+    }
     static const char* messages[] = {
         "",                              // NoError
         "无法启动 Java 进程，请检查路径",  // FailedToStart
-        "Minecraft 进程崩溃",             // Crashed
+        "Minecraft 进程崩溃",             // Crashed (handled above)
         "进程超时",                        // Timedout
         "写入错误",                        // WriteError
         "读取错误"                         // ReadError
