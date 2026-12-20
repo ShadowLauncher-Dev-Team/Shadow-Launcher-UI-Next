@@ -24,16 +24,25 @@ Item {
     property bool opened: false
     property bool closing: false
     property real reveal: 0
+    // 分层入场：卡片（reveal）→ 正文 → 底部按钮；分析结果回来时单独淡入上浮
+    property real contentIn: 1
+    property real footerIn: 1
+    property real inferenceIn: 1
     property bool exporting: false
     property string exportPath: ""
     property string statusHint: ""
     property bool exportFailed: false
 
     readonly property bool hasMore: bodyFlick.contentHeight > bodyFlick.height + 4
+    // 卡片高度永远不超过窗口：正文最大高度随窗口高度收缩（190 = 卡片边距/标题/底栏固定高度）
+    readonly property real maxBodyH: Math.max(48, Math.min(420, parent.height - 56 - 190))
     // 开发期界面自检：--ui-crash-demo（可推断）/ --ui-crash-demo-unknown（标准说辞）
+    // --ui-crash-demo-many（大量可能原因，检查滚动与窗口边界）
     readonly property bool demoRequested: Qt.application.arguments.indexOf("--ui-crash-demo") >= 0
                                           || Qt.application.arguments.indexOf("--ui-crash-demo-unknown") >= 0
+                                          || Qt.application.arguments.indexOf("--ui-crash-demo-many") >= 0
     readonly property bool demoUnknown: Qt.application.arguments.indexOf("--ui-crash-demo-unknown") >= 0
+    readonly property bool demoMany: Qt.application.arguments.indexOf("--ui-crash-demo-many") >= 0
 
     visible: dlg.opened || dlg.closing
 
@@ -144,7 +153,13 @@ Item {
         dlg.closing = false
         dlg.opened = true
         dlg.reveal = 0
+        dlg.contentIn = 0
+        dlg.footerIn = 0
+        dlg.inferenceIn = 1
         openAnim.restart()
+        contentAnim.restart()
+        footerAnim.restart()
+        inferenceAnim.stop()
         bodyFlick.contentY = 0
         Qt.callLater(function() {
             bodyFlick.contentY = 0
@@ -162,6 +177,8 @@ Item {
         }
         dlg.report = report
         dlg.analyzing = false
+        dlg.inferenceIn = 0
+        inferenceAnim.restart()
         if (dlg.exportFailed) {
             dlg.exportFailed = false
             dlg.statusHint = ""
@@ -216,7 +233,26 @@ Item {
 
     ParallelAnimation {
         id: openAnim
-        NumberAnimation { target: dlg; property: "reveal"; from: 0; to: 1; duration: Theme.durBase; easing.type: Theme.easeEnter }
+        NumberAnimation { target: dlg; property: "reveal"; from: 0; to: 1; duration: Theme.durSlow; easing.type: Theme.easeEnter }
+    }
+    SequentialAnimation {
+        id: contentAnim
+        PauseAnimation { duration: Theme.durFast }
+        NumberAnimation { target: dlg; property: "contentIn"; from: 0; to: 1; duration: Theme.durSlow; easing.type: Theme.easeEnter }
+    }
+    SequentialAnimation {
+        id: footerAnim
+        PauseAnimation { duration: Theme.durBase }
+        NumberAnimation { target: dlg; property: "footerIn"; from: 0; to: 1; duration: Theme.durSlow; easing.type: Theme.easeEnter }
+    }
+    NumberAnimation {
+        id: inferenceAnim
+        target: dlg
+        property: "inferenceIn"
+        from: 0
+        to: 1
+        duration: Theme.durSlow
+        easing.type: Theme.easeEnter
     }
     ParallelAnimation {
         id: closeAnim
@@ -231,7 +267,23 @@ Item {
     Component.onCompleted: {
         if (!dlg.demoRequested) return
         var now = new Date().toISOString()
-        if (dlg.demoUnknown) {
+        if (dlg.demoMany) {
+            var manyCauses = []
+            var manyAdvices = []
+            for (var i = 0; i < 18; ++i) {
+                manyCauses.push("可能原因 " + (i + 1) + "：模组冲突或运行环境异常")
+                manyAdvices.push("这是第 " + (i + 1) + " 条建议：请检查对应模组的版本与依赖，必要时移除最近安装的模组后重试；如果仍无法解决，请整合导出完整报告以便进一步排查。")
+            }
+            dlg.showNotice({
+                noticeId: 9002, analyzing: false, runtime: true, isValid: true,
+                gameVersion: "26.3", timestamp: now,
+                type: "minecraft", filePath: "crash-reports/crash-2026-12-20_23.50.14-client.txt",
+                exitSummary: "已退出（退出码 -1）",
+                reason: "java.lang.RuntimeException: many possible causes overflow check",
+                possibleCauses: manyCauses, suggestions: manyAdvices,
+                inferenceFallback: "暂时无法从现有日志推断出明确原因，可导出完整报告进一步排查。"
+            })
+        } else if (dlg.demoUnknown) {
             dlg.showNotice({
                 noticeId: 9001, analyzing: false, runtime: true, isValid: true,
                 gameVersion: "26.2", timestamp: now,
@@ -257,7 +309,7 @@ Item {
         id: demoTimer
         interval: 900
         onTriggered: {
-            if (!dlg.demoRequested || dlg.demoUnknown) return
+            if (!dlg.demoRequested || dlg.demoUnknown || dlg.demoMany) return
             dlg.applyReport({
                 noticeId: 9000, analyzing: false, runtime: true, isValid: true,
                 gameVersion: "26.2", timestamp: new Date().toISOString(),
@@ -289,15 +341,20 @@ Item {
         id: card
         anchors.centerIn: parent
         anchors.verticalCenterOffset: (1.0 - dlg.reveal) * 14
-        width: Math.min(660, parent.width - 120)
-        height: Math.min(layout.implicitHeight + 52, parent.height - 56)
+        width: Math.min(660, Math.max(320, parent.width - 120))
+        height: Math.min(layout.implicitHeight + 52, Math.max(220, parent.height - 56))
         radius: Theme.rWin
         color: Theme.bgCard
         border.width: 1
         border.color: Theme.line2
+        clip: true
         opacity: dlg.reveal
         scale: 0.97 + 0.03 * dlg.reveal
         antialiasing: true
+        // 分析完成时内容变高/变矮：卡片高度平滑跟随，始终不超过上面的上限
+        Behavior on height {
+            NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeStandard }
+        }
 
         MouseArea {
             anchors.fill: parent
@@ -318,9 +375,7 @@ Item {
 
         ColumnLayout {
             id: layout
-            anchors.left: parent.left
-            anchors.right: parent.right
-            anchors.top: parent.top
+            anchors.fill: parent
             anchors.margins: 26
             spacing: 0
 
@@ -328,6 +383,8 @@ Item {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: 14
+                opacity: dlg.contentIn
+                transform: Translate { y: (1.0 - dlg.contentIn) * 6 }
 
                 Rectangle {
                     Layout.preferredWidth: 40
@@ -359,6 +416,7 @@ Item {
                     color: dlg.statusBg()
                     border.width: 1
                     border.color: Theme.line2
+                    Behavior on color { ColorAnimation { duration: Theme.durBase; easing.type: Theme.easeStandard } }
                     Text {
                         id: statusTx
                         anchors.centerIn: parent
@@ -367,6 +425,7 @@ Item {
                         font.family: Theme.fontFamily
                         font.pixelSize: 11
                         font.weight: Font.DemiBold
+                        Behavior on color { ColorAnimation { duration: Theme.durBase; easing.type: Theme.easeStandard } }
                     }
                 }
             }
@@ -383,7 +442,10 @@ Item {
             Item {
                 Layout.fillWidth: true
                 Layout.topMargin: 8
-                Layout.preferredHeight: Math.max(72, Math.min(bodyCol.implicitHeight, 420))
+                // 有上限：可能原因再多也只在框内滚动，绝不把卡片/窗口撑出屏幕
+                Layout.preferredHeight: Math.max(48, Math.min(bodyCol.implicitHeight, dlg.maxBodyH))
+                opacity: dlg.contentIn
+                transform: Translate { y: (1.0 - dlg.contentIn) * 8 }
 
                 Flickable {
                     id: bodyFlick
@@ -511,6 +573,8 @@ Item {
                                 width: parent.width
                                 spacing: 12
                                 visible: !dlg.analyzing && dlg.causes().length > 0
+                                opacity: dlg.inferenceIn
+                                transform: Translate { y: (1.0 - dlg.inferenceIn) * 8 }
                                 Repeater {
                                     model: dlg.causes()
                                     delegate: Column {
@@ -555,6 +619,8 @@ Item {
                                 width: parent.width
                                 height: fallbackTx.implicitHeight + 24
                                 visible: !dlg.analyzing && dlg.causes().length === 0
+                                opacity: dlg.inferenceIn
+                                transform: Translate { y: (1.0 - dlg.inferenceIn) * 8 }
                                 radius: Theme.rSm
                                 color: Theme.bgCard2
                                 border.width: 1
@@ -580,7 +646,6 @@ Item {
 
                 // 细滚动条：仅内容超出时显示
                 Rectangle {
-                    visible: dlg.hasMore
                     anchors.right: parent.right
                     anchors.rightMargin: -4
                     width: 3
@@ -589,7 +654,10 @@ Item {
                     height: Math.max(24, bodyFlick.height * bodyFlick.height / Math.max(1, bodyFlick.contentHeight))
                     y: Math.max(0, Math.min(bodyFlick.height - height,
                           bodyFlick.contentY / Math.max(1, bodyFlick.contentHeight - bodyFlick.height) * (bodyFlick.height - height)))
-                    opacity: 0.85
+                    opacity: dlg.hasMore ? 0.85 : 0.0
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard }
+                    }
                 }
             }
 
@@ -604,6 +672,8 @@ Item {
                 Layout.fillWidth: true
                 Layout.topMargin: 14
                 spacing: 10
+                opacity: dlg.footerIn
+                transform: Translate { y: (1.0 - dlg.footerIn) * 6 }
 
                 Text {
                     Layout.fillWidth: true
@@ -612,6 +682,13 @@ Item {
                     font.family: Theme.fontFamily
                     font.pixelSize: 11
                     elide: Text.ElideMiddle
+                    opacity: dlg.exportStatusText().length > 0 ? 1 : 0
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durBase; easing.type: Theme.easeStandard }
+                    }
+                    Behavior on color {
+                        ColorAnimation { duration: Theme.durBase; easing.type: Theme.easeStandard }
+                    }
                 }
 
                 SButton {
@@ -636,6 +713,10 @@ Item {
                     radius: Theme.rMd
                     iconName: "folder-open"
                     visible: dlg.exportPath.length > 0
+                    opacity: dlg.exportPath.length > 0 ? 1 : 0
+                    Behavior on opacity {
+                        NumberAnimation { duration: Theme.durBase; easing.type: Theme.easeEnter }
+                    }
                     fontPx: 13
                     iconPx: 14
                     Layout.preferredWidth: 116
