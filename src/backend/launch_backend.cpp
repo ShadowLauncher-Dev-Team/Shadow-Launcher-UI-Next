@@ -1995,9 +1995,12 @@ void LaunchBackend::handleLaunchFinished(Launcher* launcher, bool success, const
         const QString artifact = (!alreadyNotified && !runDir.isEmpty())
             ? CrashDetector::findCrashArtifact(runDir, startedAt, hsErr)
             : QString();
-        // Launcher::onProcessFinished 对 非 0 退出码 / CrashExit 会传 success=false；
-        // 退出码 0 但出现了新崩溃报告也算崩溃（部分加载器/整合包的崩溃处理会以 0 退出）。
-        const bool crashed = alreadyNotified || !success || !artifact.isEmpty();
+        // 判定必须基于崩溃证据，而不是只看退出码：任务管理器/外部工具强制结束进程
+        // 同样会得到非 0 退出码，但不会生成新的崩溃报告/hs_err/JVM 致命错误。
+        // 证据来源：① 本次会话新产生的崩溃报告或 hs_err；② 进程最后输出的明确 JVM 致命错误
+        // （如 ExitOnOutOfMemoryError 的 Terminating due to .../OutOfMemoryError）。
+        const bool outputCrash = CrashDetector::outputIndicatesJvmCrash(launcher->recentOutput(80));
+        const bool crashed = alreadyNotified || !artifact.isEmpty() || outputCrash;
 
         m_runningLaunchers.removeOne(launcher);
         qCDebug(logLaunch) << "[PROCESS] Game removed from running list (total:"
@@ -2013,9 +2016,10 @@ void LaunchBackend::handleLaunchFinished(Launcher* launcher, bool success, const
         if (crashed) {
             if (!alreadyNotified) {
                 launcher->setProperty("crashNotified", true);
-                qCWarning(logLaunch) << QStringLiteral("[崩溃监测] 运行中的游戏异常退出 版本=%1 退出码=%2 异常终止=%3 报告=%4")
+                qCWarning(logLaunch) << QStringLiteral("[崩溃监测] 运行中的游戏异常退出 版本=%1 退出码=%2 异常终止=%3 报告=%4 JVM致命输出=%5")
                                             .arg(versionId).arg(exitCode).arg(exitCrashed)
-                                            .arg(artifact.isEmpty() ? QStringLiteral("无") : artifact);
+                                            .arg(artifact.isEmpty() ? QStringLiteral("无") : artifact)
+                                            .arg(outputCrash);
                 beginRuntimeCrash(launcher, artifact, exitCode, exitCrashed, true, false,
                                   QStringLiteral("process_exit"));
             }
@@ -2026,6 +2030,10 @@ void LaunchBackend::handleLaunchFinished(Launcher* launcher, bool success, const
         }
 
         if (!m_launching) {          // 已启动后的正常退出：由死亡检查与 minecraftStopped 收尾
+            if (!crashed) {
+                qCInfo(logLaunch) << QStringLiteral("[崩溃监测] 进程已退出但未发现崩溃证据，不视为崩溃 版本=%1 退出码=%2 异常终止=%3")
+                                         .arg(versionId).arg(exitCode).arg(exitCrashed);
+            }
             if (m_activeLauncher == launcher) m_activeLauncher = nullptr;
             return;
         }

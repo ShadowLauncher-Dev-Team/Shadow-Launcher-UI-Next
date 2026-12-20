@@ -128,6 +128,11 @@ public:
     static QString findCrashArtifact(const QString& gameDir, qint64 sessionStartMs = 0,
                                      const QString& hsErrOverridePath = {});
 
+    /// 进程输出尾部是否包含明确的 JVM 致命错误标记（OOM、fatal error、访问冲突等）。
+    /// 仅凭「非 0 退出码」不算崩溃：任务管理器/外部工具强制结束进程也会返回非 0，
+    /// 必须结合新的崩溃报告/hs_err 或这里返回 true 才判定为崩溃。
+    static bool outputIndicatesJvmCrash(const QStringList& recentOutput);
+
     /// Export all relevant logs (crash reports, hs_err, latest.log, debug.log,
     /// launcher log, JVM process output (full + recent), analysis report) into a zip.
     /// Returns the zip path, or "" on failure.

@@ -681,6 +681,31 @@ QString CrashDetector::findCrashArtifact(const QString& gameDir, qint64 sessionS
     return bestPath;
 }
 
+bool CrashDetector::outputIndicatesJvmCrash(const QStringList& recentOutput)
+{
+    if (recentOutput.isEmpty()) return false;
+    // 只看进程退出前最后 60 行，避免把很久之前被模组捕获并打印的异常当成本次崩溃。
+    const QStringList tail = recentOutput.mid(qMax<qsizetype>(0, recentOutput.size() - 60));
+    static const QStringList markers = {
+        QStringLiteral("A fatal error has been detected by the Java Runtime Environment"),
+        QStringLiteral("Terminating due to java.lang.OutOfMemoryError"),
+        QStringLiteral("Terminating due to java.lang.StackOverflowError"),
+        QStringLiteral("java.lang.OutOfMemoryError"),
+        QStringLiteral("EXCEPTION_ACCESS_VIOLATION"),
+        QStringLiteral("EXCEPTION_STACK_OVERFLOW"),
+        QStringLiteral("Internal Error ("),
+    };
+    for (const QString& raw : tail) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty()) continue;
+        for (const QString& marker : markers) {
+            if (line.contains(marker))
+                return true;
+        }
+    }
+    return false;
+}
+
 QStringList CrashDetector::collectLogFiles(const QString& gameDir)
 {
     QStringList files;

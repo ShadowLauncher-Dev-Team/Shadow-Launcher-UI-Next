@@ -616,28 +616,48 @@ Item {
 
                 SButton {
                     kind: 1
-                    height: 40
                     radius: Theme.rMd
                     iconName: "download-cloud"
                     visible: dlg.exportPath.length === 0
+                    fontPx: 13
+                    iconPx: 14
+                    Layout.preferredWidth: 116
+                    Layout.minimumWidth: 116
+                    Layout.maximumWidth: 116
+                    Layout.preferredHeight: 40
+                    Layout.minimumHeight: 40
+                    Layout.maximumHeight: 40
                     text: dlg.exporting ? qsTr("正在导出…") : qsTr("整合导出")
                     dimmed: dlg.analyzing || dlg.exporting
                     onClicked: dlg.doExport()
                 }
                 SButton {
                     kind: 1
-                    height: 40
                     radius: Theme.rMd
                     iconName: "folder-open"
                     visible: dlg.exportPath.length > 0
+                    fontPx: 13
+                    iconPx: 14
+                    Layout.preferredWidth: 116
+                    Layout.minimumWidth: 116
+                    Layout.maximumWidth: 116
+                    Layout.preferredHeight: 40
+                    Layout.minimumHeight: 40
+                    Layout.maximumHeight: 40
                     text: qsTr("打开文件夹")
                     onClicked: dlg.openExportFolder()
                 }
                 SButton {
                     id: okBtn
                     kind: 0
-                    height: 40
                     radius: Theme.rMd
+                    fontPx: 13
+                    Layout.preferredWidth: 116
+                    Layout.minimumWidth: 116
+                    Layout.maximumWidth: 116
+                    Layout.preferredHeight: 40
+                    Layout.minimumHeight: 40
+                    Layout.maximumHeight: 40
                     text: qsTr("好的")
                     onClicked: dlg.close()
                 }

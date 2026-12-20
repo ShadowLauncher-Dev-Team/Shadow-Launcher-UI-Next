@@ -287,6 +287,28 @@ int main(int argc, char** argv)
               QStringLiteral("exit summary concise"));
     }
 
+    // ── 10. Forced kill (non-zero exit, no crash evidence) must not look like a crash ──
+    fprintf(stdout, "[10] classify JVM output evidence\n");
+    {
+        check(!CrashDetector::outputIndicatesJvmCrash({}), QStringLiteral("empty output is not a crash"));
+        check(!CrashDetector::outputIndicatesJvmCrash({
+                  QStringLiteral("[12:00:00] [Render thread/INFO] [Test]: stopping"),
+                  QStringLiteral("[12:00:01] [Render thread/INFO] [Test]: saving chunks")
+              }), QStringLiteral("normal log + forced termination is not a crash"));
+        check(CrashDetector::outputIndicatesJvmCrash({
+                  QStringLiteral("[12:00:00] [Render thread/INFO] [Test]: entering world"),
+                  QStringLiteral("Terminating due to java.lang.OutOfMemoryError: Java heap space")
+              }), QStringLiteral("OOM exit is a crash"));
+        check(CrashDetector::outputIndicatesJvmCrash({
+                  QStringLiteral("# A fatal error has been detected by the Java Runtime Environment")
+              }), QStringLiteral("JVM fatal error is a crash"));
+        // 很久以前被模组捕获打印的异常，不在最后 60 行内 → 不作为退出时的崩溃证据
+        QStringList old = { QStringLiteral("java.lang.OutOfMemoryError: caught by mod") };
+        for (int i = 0; i < 80; ++i) old << QStringLiteral("[INFO] normal line %1").arg(i);
+        check(!CrashDetector::outputIndicatesJvmCrash(old),
+              QStringLiteral("old caught exception outside tail is not crash evidence"));
+    }
+
     if (g_failed == 0) {
         fprintf(stdout, "CrashDetectorTest: ALL PASS\n");
         return 0;
