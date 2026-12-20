@@ -178,7 +178,7 @@ Item {
         closeAnim.restart()
     }
     function doExport() {
-        if (!dlg.b || dlg.analyzing || dlg.exporting) return
+        if (!dlg.b || dlg.analyzing || dlg.exporting || dlg.exportPath.length > 0) return
         dlg.exporting = true
         dlg.exportFailed = false
         dlg.statusHint = ""
@@ -619,6 +619,7 @@ Item {
                     height: 40
                     radius: Theme.rMd
                     iconName: "download-cloud"
+                    visible: dlg.exportPath.length === 0
                     text: dlg.exporting ? qsTr("正在导出…") : qsTr("整合导出")
                     dimmed: dlg.analyzing || dlg.exporting
                     onClicked: dlg.doExport()

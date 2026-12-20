@@ -2864,6 +2864,11 @@ QString LaunchBackend::exportCrashLogs(const QString& destDir)
         QDir().mkpath(base);
         QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
         zipPath = base + QStringLiteral("/crash-logs-") + ts + QStringLiteral(".zip");
+        int suffix = 2;
+        while (QFileInfo::exists(zipPath)) {
+            zipPath = base + QStringLiteral("/crash-logs-") + ts
+                      + QStringLiteral("-") + QString::number(suffix++) + QStringLiteral(".zip");
+        }
     } else if (!zipPath.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)) {
         zipPath += QStringLiteral(".zip");
     }
