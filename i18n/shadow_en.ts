@@ -10765,5 +10765,9 @@ and any loader version of the same name goes with it. This cannot be undone.</tr
         <source>好的</source>
         <translation>OK</translation>
     </message>
+    <message>
+        <source>疑似相关关键词（不保证）：%1</source>
+        <translation>Suspected keywords (not guaranteed): %1</translation>
+    </message>
 </context>
 </TS>

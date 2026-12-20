@@ -9,6 +9,8 @@
 #include <QTextStream>
 #include <QRegularExpression>
 #include <QSet>
+#include <QHash>
+#include <QMap>
 #include <QStandardPaths>
 #include <QDateTime>
 #include <private/qzipwriter_p.h>
@@ -40,6 +42,7 @@ QVariantMap CrashReport::toVariantMap() const
     report[QStringLiteral("exportDir")] = exportDir;
     report[QStringLiteral("reportTooLong")] = reportTooLong;
     report[QStringLiteral("possibleCauses")] = possibleCauses;
+    report[QStringLiteral("causeDetails")] = causeDetails;
     report[QStringLiteral("inferenceFallback")] = inferenceFallback;
     report[QStringLiteral("hasInference")] = !possibleCauses.isEmpty();
     report[QStringLiteral("gameVersion")] = gameVersion;
@@ -89,7 +92,7 @@ QList<CrashRule> CrashDetector::rules()
           tr("需要 Java 11") },
 
         { QStringLiteral("TOO_OLD_JAVA"),
-          QStringLiteral(R"(java\.lang\.UnsupportedClassVersionError: .*? version (\d+)\.0)"),
+          QStringLiteral(R"(java\.lang\.UnsupportedClassVersionError: (.*?) version (?<expected>\d+)\.0)"),
           { QStringLiteral("expected") },
           tr("Java 版本过低：游戏/模组需要更高版本的 Java。请安装与游戏版本匹配的 Java（1.17+ 需要 Java 17/21）。"),
           tr("Java 版本过低") },
@@ -143,79 +146,79 @@ QList<CrashRule> CrashDetector::rules()
           tr("Java 版本过高") },
 
         { QStringLiteral("FILE_CHANGED"),
-          QStringLiteral(R"(java\.lang\.SecurityException: SHA1 digest error for (.*?)|signer information does not match)"),
+          QStringLiteral(R"(java\.lang\.SecurityException: SHA1 digest error for (?<file>.*)|signer information does not match)"),
           { QStringLiteral("file") },
           tr("游戏核心文件被修改或校验失败。请使用版本管理中的「校验/修复」功能修复游戏文件。"),
           tr("游戏文件被修改") },
 
         { QStringLiteral("NO_SUCH_METHOD_ERROR"),
-          QStringLiteral(R"(java\.lang\.NoSuchMethodError: (.*?))"),
+          QStringLiteral(R"(java\.lang\.NoSuchMethodError: (?<class>.*))"),
           { QStringLiteral("class") },
           tr("模组/核心注入失败（缺少方法），通常是模组与游戏版本或加载器不兼容。请检查崩溃堆栈中的模组并更新/移除它。"),
           tr("模组注入失败 (NoSuchMethodError)") },
 
         { QStringLiteral("NO_CLASS_DEF_FOUND_ERROR"),
-          QStringLiteral(R"(java\.lang\.NoClassDefFoundError: (.*?))"),
+          QStringLiteral(R"(java\.lang\.NoClassDefFoundError: (?<class>.*))"),
           { QStringLiteral("class") },
           tr("缺少类定义，通常因模组缺失/版本不匹配或安装不完整。请重装对应模组或使用「修复」功能。"),
           tr("缺少类定义 (NoClassDefFoundError)") },
 
         { QStringLiteral("ILLEGAL_ACCESS_ERROR"),
-          QStringLiteral(R"(java\.lang\.IllegalAccessError: tried to access class (.*?) from class (.*?))"),
+          QStringLiteral(R"(java\.lang\.IllegalAccessError: tried to access class (.*?) from class (?<class>.*))"),
           { QStringLiteral("class") },
           tr("模组非法访问内部类，多为模组与游戏版本不兼容。请更新或移除相关模组。"),
           tr("非法访问错误") },
 
         { QStringLiteral("DUPLICATED_MOD"),
-          QStringLiteral(R"(Found a duplicate mod (.*?) at (.*?))"),
+          QStringLiteral(R"(Found a duplicate mod (?<name>.*?) at (?<path>.*))"),
           { QStringLiteral("name"), QStringLiteral("path") },
           tr("检测到重复模组！请在 mods 文件夹中删除重复的模组文件（同一模组出现两份）。"),
           tr("重复模组") },
 
         { QStringLiteral("MOD_RESOLUTION"),
-          QStringLiteral(R"(ModResolutionException: (.*?))"),
+          QStringLiteral(R"(ModResolutionException: (?<reason>(.*)[\n\r]*( - (.*)[\n\r]*)+))"),
           { QStringLiteral("reason") },
           tr("模组依赖解析失败（Fabric）。请检查缺失或冲突的模组依赖，或更新相关模组。"),
           tr("模组依赖解析失败") },
 
         { QStringLiteral("FORGEMOD_RESOLUTION"),
-          QStringLiteral(R"(Missing or unsupported mandatory dependencies:(.*?))"),
+          QStringLiteral(R"(Missing or unsupported mandatory dependencies:(?<reason>(.*)[\n\r]*([ \t]+(.*)[\n\r]*)+))"),
           { QStringLiteral("reason") },
           tr("Forge 模组缺少必需依赖。请安装报告中列出的前置模组。"),
           tr("Forge 缺少依赖") },
 
         { QStringLiteral("MOD_RESOLUTION_CONFLICT"),
-          QStringLiteral(R"(ModResolutionException: Found conflicting mods: (.*?) conflicts with (.*?))"),
+          QStringLiteral(R"(ModResolutionException: Found conflicting mods: (?<sourcemod>.*) conflicts with (?<destmod>.*))"),
           { QStringLiteral("sourcemod"), QStringLiteral("destmod") },
           tr("模组冲突！请移除冲突的模组之一（见报告中的模组名称）。"),
           tr("模组冲突") },
 
         { QStringLiteral("MOD_RESOLUTION_MISSING"),
-          QStringLiteral(R"(ModResolutionException: Could not find required mod: (.*?) requires (.*?))"),
+          QStringLiteral(R"(ModResolutionException: Could not find required mod: (?<sourcemod>.*?) requires (?!\{minecraft @ )(?<destmod>.*))"),
           { QStringLiteral("sourcemod"), QStringLiteral("destmod") },
           tr("缺少必需模组：请安装报告中所列的依赖模组。"),
           tr("缺少必需模组") },
 
         { QStringLiteral("MOD_RESOLUTION_MISSING_MINECRAFT"),
-          QStringLiteral(R"(ModResolutionException: Could not find required mod: (.*?) requires \{minecraft @ (.*?)\})"),
+          QStringLiteral(R"(ModResolutionException: Could not find required mod: (?<mod>.*?) requires \{minecraft @ (?<version>.*?)\})"),
           { QStringLiteral("mod"), QStringLiteral("version") },
           tr("模组要求的 Minecraft 版本与当前版本不匹配。请安装模组支持的 Minecraft 版本。"),
           tr("模组与 MC 版本不匹配") },
 
         { QStringLiteral("LOADING_CRASHED_FORGE"),
-          QStringLiteral(R"(LoaderExceptionModCrash: Caught exception from (.*?) \((.*?)\))"),
+          QStringLiteral(R"(LoaderExceptionModCrash: Caught exception from (?<name>.*?) \((?<id>.*?)\))"),
           { QStringLiteral("name"), QStringLiteral("id") },
           tr("Forge 加载模组时崩溃。请移除报告中提到的模组，或更新它到兼容版本。"),
           tr("Forge 加载模组崩溃") },
 
         { QStringLiteral("BOOTSTRAP_FAILED"),
-          QStringLiteral(R"(Failed to create mod instance\. ModID: (.*?),)"),
+          QStringLiteral(R"(Failed to create mod instance\. ModID: (?<id>.*?),)"),
           { QStringLiteral("id") },
           tr("模组实例创建失败。请移除或更新对应模组。"),
           tr("模组实例创建失败") },
 
         { QStringLiteral("LOADING_CRASHED_FABRIC"),
-          QStringLiteral(R"(Could not execute entrypoint stage '(.*?)' due to errors, provided by '(.*?)'!)"),
+          QStringLiteral(R"(Could not execute entrypoint stage '(.*?)' due to errors, provided by '(?<id>.*?)'!)"),
           { QStringLiteral("id") },
           tr("Fabric 加载模组入口失败。请移除报告中提到的模组，或更新它到兼容版本。"),
           tr("Fabric 加载模组崩溃") },
@@ -233,31 +236,31 @@ QList<CrashRule> CrashDetector::rules()
           tr("Forge 与 Java 不兼容") },
 
         { QStringLiteral("CONFIG"),
-          QStringLiteral(R"(Failed loading config file (.*?) of type (.*?) for modid (.*?))"),
+          QStringLiteral(R"(Failed loading config file (?<file>.*?) of type (.*?) for modid (?<id>.*))"),
           { QStringLiteral("file"), QStringLiteral("id") },
           tr("模组配置文件加载失败。请删除对应模组的配置文件（config 目录）后重试。"),
           tr("配置文件加载失败") },
 
         { QStringLiteral("FABRIC_WARNINGS"),
-          QStringLiteral(R"((Warnings were found!|Incompatible mod set!|Incompatible mods found!)(.*?)[\n\r]+(.*?)\[)"),
+          QStringLiteral(R"((Warnings were found!|Incompatible mod set!|Incompatible mods found!)(.*?)[\n\r]+(?<reason>[^\[]+)\[)"),
           { QStringLiteral("reason") },
           tr("Fabric 检测到不兼容模组组合。请查看日志中的警告详情并移除冲突模组。"),
           tr("Fabric 模组不兼容警告") },
 
         { QStringLiteral("ENTITY"),
-          QStringLiteral(R"(Entity Type: (.*?)[\w\W\n\r]*?Entity's Exact location: (.*?))"),
+          QStringLiteral(R"(Entity Type: (?<type>.*?)[\w\W\n\r]*?Entity's Exact location: (?<location>.*))"),
           { QStringLiteral("type"), QStringLiteral("location") },
           tr("游戏在加载实体时崩溃。可能是实体相关模组的问题，请更新/移除相关模组（如实体渲染类模组）。"),
           tr("实体加载崩溃") },
 
         { QStringLiteral("BLOCK"),
-          QStringLiteral(R"(Block: (.*?)[\w\W\n\r]*?Block location: (.*?))"),
+          QStringLiteral(R"(Block: (?<type>.*?)[\w\W\n\r]*?Block location: (?<location>.*))"),
           { QStringLiteral("type"), QStringLiteral("location") },
           tr("游戏在加载方块模型时崩溃。可能是方块/世界生成相关模组的问题，请更新/移除相关模组。"),
           tr("方块加载崩溃") },
 
         { QStringLiteral("UNSATISFIED_LINK_ERROR"),
-          QStringLiteral(R"(java\.lang\.UnsatisfiedLinkError: Failed to locate library: (.*?))"),
+          QStringLiteral(R"(java\.lang\.UnsatisfiedLinkError: Failed to locate library: (?<name>.*))"),
           { QStringLiteral("name") },
           tr("找不到本地库文件，通常是模组安装不完整或缺少依赖。请重新安装相关模组。"),
           tr("缺少本地库") },
@@ -287,13 +290,13 @@ QList<CrashRule> CrashDetector::rules()
           tr("Mixin 注入失败") },
 
         { QStringLiteral("MIXIN_APPLY_MOD_FAILED"),
-          QStringLiteral(R"(Mixin apply for mod (.*?) failed)"),
+          QStringLiteral(R"(Mixin apply for mod (?<id>.*?) failed)"),
           { QStringLiteral("id") },
           tr("模组 Mixin 应用失败。请更新或移除该模组。"),
           tr("Mixin 应用失败") },
 
         { QStringLiteral("FORGE_ERROR"),
-          QStringLiteral(R"(An exception was thrown, the game will display an error screen and halt\.(?:\r?\n)*(.*?))"),
+          QStringLiteral(R"(An exception was thrown, the game will display an error screen and halt\.(?:\r?\n)*(?<reason>.*))"),
           { QStringLiteral("reason") },
           tr("Forge 抛出异常导致游戏停止。请查看崩溃报告中的具体堆栈信息。"),
           tr("Forge 运行时异常") },
@@ -389,10 +392,11 @@ QStringList CrashDetector::matchRules(const QString& logText)
 {
     QStringList matched;
     for (const CrashRule& rule : rules()) {
+        // 与原版 HMCL CrashReportAnalyzer 一致，`.` 不跨行（不使用 DotMatchesEverything）：
+        // 规则里的 `.*` 捕获只在本行内取值，不会把后续整段日志吞进「模组名」。
         QRegularExpression re(rule.pattern,
                               QRegularExpression::CaseInsensitiveOption |
-                              QRegularExpression::MultilineOption |
-                              QRegularExpression::DotMatchesEverythingOption);
+                              QRegularExpression::MultilineOption);
         if (!re.isValid()) {
             qCWarning(logLaunch) << "[崩溃分析] 无效规则:" << rule.id << re.errorString();
             continue;
@@ -630,6 +634,27 @@ QString readWholeText(const QString& path)
     const QString text = QString::fromUtf8(f.readAll());
     f.close();
     return text;
+}
+
+/// 捕获值清洗：折叠换行/多余空白，限制长度，避免界面与报告被异常日志撑爆。
+QString cleanCapture(const QString& value, int maxChars = 240)
+{
+    QString s = value.simplified();
+    if (s.size() > maxChars)
+        s = s.left(maxChars - 1) + QString(QChar(0x2026));
+    return s;
+}
+
+/// 捕获到的路径用于界面/报告时去掉本机绝对路径，只保留文件名或相对路径。
+QString safeCapturedPath(const QString& value)
+{
+    const QString s = cleanCapture(value);
+    if (s.isEmpty()) return {};
+    const bool absolute = s.contains(QLatin1Char(':')) || s.startsWith(QLatin1Char('/'))
+                          || s.startsWith(QLatin1Char('\\'));
+    if (!absolute) return s;
+    const int cut = qMax(s.lastIndexOf(QLatin1Char('/')), s.lastIndexOf(QLatin1Char('\\')));
+    return (cut >= 0 && cut + 1 < s.size()) ? s.mid(cut + 1) : s;
 }
 
 } // namespace
@@ -982,21 +1007,134 @@ CrashReport CrashDetector::analyzeCrash(const QString& gameDir,
     if (!latestOutput.isEmpty())
         addEvidence(latestOutput.mid(qMax(0, latestOutput.size() - 200)).join(QLatin1Char('\n')));
 
-    r.matchedRules = matchRules(evidenceText);
+    // ── 4a. Run rules and extract named capture groups ──
+    // 规则里声明的 captures 与正则中的 (?<name>...) 一一对应。弱规则也记录命中，
+    // 但不进入「可能原因」。
+    QHash<QString, QMap<QString, QString>> capturesByRule;
+    for (const CrashRule& rule : rules()) {
+        QRegularExpression re(rule.pattern,
+                              QRegularExpression::CaseInsensitiveOption |
+                              QRegularExpression::MultilineOption);
+        if (!re.isValid()) {
+            qCWarning(logLaunch) << "[崩溃分析] 无效规则:" << rule.id << re.errorString();
+            continue;
+        }
+        const QRegularExpressionMatch m = re.match(evidenceText);
+        if (!m.hasMatch()) continue;
+        r.matchedRules.append(rule.id);
+        QMap<QString, QString> values;
+        for (const QString& name : rule.captures) {
+            const QString v = cleanCapture(m.captured(name));
+            if (!v.isEmpty()) values.insert(name, v);
+        }
+        capturesByRule.insert(rule.id, values);
+    }
 
     // 弱规则只是复述「出错了」，不能算「可能原因」；只命中弱规则时按无法推断处理。
     static const QSet<QString> kWeakRules = {
         QStringLiteral("FORGE_ERROR"),
         QStringLiteral("FABRIC_WARNINGS"),
     };
+
+    // 把命名捕获组变成一句具体信息（涉及哪几个模组/类/文件/位置）。
+    // 固定已知冲突（OptiFine 与 Forge、RTSS 与 Sodium 等）的标题本身已经点名，无需 detail。
+    const auto detailFor = [this](const QString& id, const QMap<QString, QString>& caps) -> QString {
+        const auto cap = [&caps](const char* key) -> QString {
+            return caps.value(QString::fromLatin1(key));
+        };
+        if (id == QLatin1String("MOD_RESOLUTION_CONFLICT")) {
+            const QString a = cap("sourcemod");
+            const QString b = cap("destmod");
+            if (!a.isEmpty() && !b.isEmpty())
+                return tr("涉及模组：%1 与 %2 冲突").arg(a, b);
+        } else if (id == QLatin1String("MOD_RESOLUTION_MISSING")) {
+            const QString a = cap("sourcemod");
+            const QString b = cap("destmod");
+            if (!a.isEmpty() && !b.isEmpty())
+                return tr("涉及模组：%1 需要前置 %2").arg(a, b);
+        } else if (id == QLatin1String("MOD_RESOLUTION_MISSING_MINECRAFT")) {
+            const QString a = cap("mod");
+            const QString v = cap("version");
+            if (!a.isEmpty() && !v.isEmpty())
+                return tr("涉及模组：%1 需要 Minecraft %2").arg(a, v);
+        } else if (id == QLatin1String("MOD_RESOLUTION") || id == QLatin1String("FORGEMOD_RESOLUTION")) {
+            const QString reason = cap("reason");
+            if (!reason.isEmpty())
+                return tr("依赖详情：%1").arg(reason);
+        } else if (id == QLatin1String("LOADING_CRASHED_FORGE")) {
+            const QString name = cap("name");
+            const QString mid = cap("id");
+            if (!name.isEmpty() && !mid.isEmpty())
+                return tr("涉及模组：%1（%2）").arg(name, mid);
+            if (!name.isEmpty() || !mid.isEmpty())
+                return tr("涉及模组：%1").arg(name.isEmpty() ? mid : name);
+        } else if (id == QLatin1String("BOOTSTRAP_FAILED") || id == QLatin1String("LOADING_CRASHED_FABRIC")
+                   || id == QLatin1String("MIXIN_APPLY_MOD_FAILED")) {
+            const QString mid = cap("id");
+            if (!mid.isEmpty())
+                return tr("涉及模组：%1").arg(mid);
+        } else if (id == QLatin1String("DUPLICATED_MOD")) {
+            const QString name = cap("name");
+            const QString path = safeCapturedPath(cap("path"));
+            if (!name.isEmpty())
+                return path.isEmpty() ? tr("重复模组：%1").arg(name)
+                                      : tr("重复模组：%1（%2）").arg(name, path);
+        } else if (id == QLatin1String("CONFIG")) {
+            const QString mid = cap("id");
+            const QString file = safeCapturedPath(cap("file"));
+            if (!mid.isEmpty() && !file.isEmpty())
+                return tr("涉及模组：%1 · 配置文件：%2").arg(mid, file);
+            if (!mid.isEmpty())
+                return tr("涉及模组：%1").arg(mid);
+        } else if (id == QLatin1String("ENTITY") || id == QLatin1String("BLOCK")) {
+            const QString type = cap("type");
+            const QString loc = cap("location");
+            if (!type.isEmpty()) {
+                const QString label = id == QLatin1String("ENTITY") ? tr("实体") : tr("方块");
+                if (loc.isEmpty())
+                    return tr("%1：%2").arg(label, type);
+                return tr("%1：%2 · 位置：%3").arg(label).arg(type).arg(loc);
+            }
+        } else if (id == QLatin1String("UNSATISFIED_LINK_ERROR")) {
+            const QString name = cap("name");
+            if (!name.isEmpty()) return tr("缺少本地库：%1").arg(name);
+        } else if (id == QLatin1String("NO_SUCH_METHOD_ERROR") || id == QLatin1String("NO_CLASS_DEF_FOUND_ERROR")
+                   || id == QLatin1String("ILLEGAL_ACCESS_ERROR")) {
+            const QString cls = cap("class");
+            if (!cls.isEmpty()) return tr("相关类：%1").arg(cls);
+        } else if (id == QLatin1String("FILE_CHANGED")) {
+            const QString file = safeCapturedPath(cap("file"));
+            if (!file.isEmpty()) return tr("涉及文件：%1").arg(file);
+        } else if (id == QLatin1String("TOO_OLD_JAVA")) {
+            const QString expected = cap("expected");
+            bool ok = false;
+            const int classVer = expected.toInt(&ok);
+            if (ok && classVer >= 45)
+                return tr("需要 Java %1（class file %2）").arg(classVer - 44).arg(classVer);
+            if (!expected.isEmpty()) return tr("class file 版本：%1").arg(expected);
+        }
+        return QString();
+    };
+
+    // 比通用规则更具体的规则命中时，隐藏被它涵盖的通用条目，避免同一问题重复刷屏。
+    const bool hasSpecificResolution = r.matchedRules.contains(QLatin1String("MOD_RESOLUTION_CONFLICT"))
+        || r.matchedRules.contains(QLatin1String("MOD_RESOLUTION_MISSING"))
+        || r.matchedRules.contains(QLatin1String("MOD_RESOLUTION_MISSING_MINECRAFT"));
+    const bool hasSpecificMixin = r.matchedRules.contains(QLatin1String("MIXIN_APPLY_MOD_FAILED"));
+
     for (const CrashRule& rule : rules()) {
-        if (!r.matchedRules.contains(rule.id) || kWeakRules.contains(rule.id))
+        if (!capturesByRule.contains(rule.id) || kWeakRules.contains(rule.id))
+            continue;
+        if (rule.id == QLatin1String("MOD_RESOLUTION") && hasSpecificResolution)
+            continue;
+        if (rule.id == QLatin1String("MODMIXIN_FAILURE") && hasSpecificMixin)
             continue;
         // 多个规则可能给出同一个原因标题（如 JDK_9 / JAVA_VERSION_IS_TOO_HIGH 都是「Java 版本过高」）：
         // 同标题只保留第一条，避免界面上重复列出同一原因。
         if (r.possibleCauses.contains(rule.title))
             continue;
         r.possibleCauses.append(rule.title);
+        r.causeDetails.append(detailFor(rule.id, capturesByRule.value(rule.id)));
         r.suggestions.append(rule.suggestion);
     }
 
@@ -1229,6 +1367,8 @@ bool CrashDetector::writeReport(const CrashReport& r, const QString& reportFileP
     if (!r.possibleCauses.isEmpty()) {
         for (int i = 0; i < r.possibleCauses.size(); ++i) {
             out << "### " << (i + 1) << ". " << r.possibleCauses[i] << "\n\n";
+            if (i < r.causeDetails.size() && !r.causeDetails[i].isEmpty())
+                out << "- " << r.causeDetails[i] << "\n\n";
             if (i < r.suggestions.size())
                 out << r.suggestions[i] << "\n\n";
         }
@@ -1236,10 +1376,12 @@ bool CrashDetector::writeReport(const CrashReport& r, const QString& reportFileP
         out << (r.inferenceFallback.isEmpty()
                     ? QStringLiteral("暂时无法从现有日志推断出明确原因，可导出完整报告进一步排查。")
                     : r.inferenceFallback) << "\n\n";
+        if (!r.suspectedMods.isEmpty())
+            out << "- 疑似相关关键词（不保证）：" << r.suspectedMods.join(QStringLiteral(" · ")) << "\n\n";
     }
 
     if (!r.suspectedMods.isEmpty()) {
-        out << "## 崩溃堆栈中的相关名称\n\n";
+        out << "## 疑似相关关键词（仅供参考，不保证是原因）\n\n";
         for (const QString& mod : r.suspectedMods)
             out << "- " << mod << "\n";
         out << "\n";
@@ -1380,37 +1522,10 @@ CrashReport CrashDetector::parseMinecraftCrash(const QString& filePath)
 QStringList CrashDetector::extractSuspectedMods(const QStringList& lines)
 {
     QStringList mods;
-    bool readingMods = false;
-
+    // 只从堆栈/日志行里出现的 [xxx.jar] 取线索；
+    // 崩溃报告里的 `-- Mod List --` 是「已安装的全部模组」，不能当成嫌疑列表。
+    static const QRegularExpression modRe(QStringLiteral(R"(\[([\w-]+(?:-[\d.]+)?\.jar)\])"));
     for (const QString& line : lines) {
-        if (line.contains(QLatin1String("Mod List:")) ||
-            line.contains(QLatin1String("-- Mod List --")) ||
-            line.contains(QLatin1String("-- Mods --")) ||
-            line.contains(QLatin1String("-- All Mods --"))) {
-            readingMods = true;
-            continue;
-        }
-
-        if (readingMods) {
-            if (line.trimmed().isEmpty() || line.startsWith(QLatin1String("-- "))) {
-                readingMods = false;
-                break;
-            }
-
-            if (line.contains(QLatin1String("|"))) {
-                QStringList parts = line.split(QLatin1Char('|'), Qt::SkipEmptyParts);
-                if (parts.size() >= 2) {
-                    QString modName = parts[0].trimmed();
-                    if (!modName.isEmpty() && modName != QLatin1String("Name")
-                        && modName != QLatin1String("State") && modName != QLatin1String("LCH"))
-                        mods.append(modName);
-                }
-            }
-        }
-
-        if (readingMods) continue;
-
-        static const QRegularExpression modRe(QStringLiteral(R"(\[([\w-]+(?:-[\d.]+)?\.jar)\])"));
         auto it = modRe.globalMatch(line);
         while (it.hasNext()) {
             auto m = it.next();

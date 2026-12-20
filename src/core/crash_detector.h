@@ -31,7 +31,7 @@ struct CrashReport {
     QString type;           // "jvm" / "minecraft" / "log" / "exit" / "precheck"（启动前检查失败）
     QString reason;         // Short crash reason (e.g. "java.lang.OutOfMemoryError")
     QString description;    // 1-2 line human-readable summary
-    QStringList suspectedMods;  // Mod names extracted from crash report
+    QStringList suspectedMods;  // 堆栈中的疑似相关关键词（启发式，不保证是原因；不包含整份 Mod List）
     QString filePath;       // Absolute path to the crash report file
     QDateTime timestamp;    // When the crash occurred
     bool isValid = false;   // false if no crash report found
@@ -48,6 +48,7 @@ struct CrashReport {
 
     // ── Runtime crash notice (v3) ──
     QStringList possibleCauses;  // 明确命中规则的原因标题（与 suggestions 一一对应；空 = 无法推断）
+    QStringList causeDetails;    // 与 possibleCauses 一一对应的具体信息（涉及模组/冲突对/类名/位置；可为空串）
     QString inferenceFallback;   // 无法推断原因时的标准说辞（必须始终可显示，绝不空白/异常）
     QString gameVersion;         // 发生崩溃的版本 id
     int exitCode = 0;
@@ -76,6 +77,7 @@ struct CrashReport {
     Q_PROPERTY(QString exportDir MEMBER exportDir)
     Q_PROPERTY(bool reportTooLong MEMBER reportTooLong)
     Q_PROPERTY(QStringList possibleCauses MEMBER possibleCauses)
+    Q_PROPERTY(QStringList causeDetails MEMBER causeDetails)
     Q_PROPERTY(QString inferenceFallback MEMBER inferenceFallback)
     Q_PROPERTY(QString gameVersion MEMBER gameVersion)
     Q_PROPERTY(int exitCode MEMBER exitCode)

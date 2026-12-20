@@ -10765,5 +10765,9 @@
         <source>好的</source>
         <translation>好的</translation>
     </message>
+    <message>
+        <source>疑似相关关键词（不保证）：%1</source>
+        <translation>疑似相關關鍵詞（不保證）：%1</translation>
+    </message>
 </context>
 </TS>

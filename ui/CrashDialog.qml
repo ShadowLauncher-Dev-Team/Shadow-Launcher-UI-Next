@@ -77,6 +77,17 @@ Item {
         var list = dlg.advices()
         return (i >= 0 && i < list.length) ? list[i] : ""
     }
+    function detailAt(i) {
+        if (dlg.analyzing || !dlg.report) return ""
+        var list = dlg.report.causeDetails
+        if (!list || typeof list.length !== "number" || i < 0 || i >= list.length) return ""
+        var v = list[i]
+        if (v === undefined || v === null) return ""
+        return String(v)
+    }
+    function suspectedKeywords() {
+        return dlg.analyzing ? [] : listOf("suspectedMods")
+    }
     function fallbackText() {
         var s = dlg.analyzing ? "" : rv("inferenceFallback", "")
         return s.length > 0 ? s : qsTr("暂时无法从现有日志推断出明确原因，可导出完整报告进一步排查。")
@@ -280,21 +291,23 @@ Item {
                 ["不支持 OpenGL", "请更新显卡驱动；虚拟机或远程桌面环境请启用 3D 加速。"],
                 ["OpenGL 操作失败", "尝试关闭光影、降低资源包分辨率，或更新显卡驱动。"],
                 ["资源包分辨率过高", "请更换分辨率更低的资源包或光影包。"],
-                ["模组冲突", "请移除冲突的模组之一（见崩溃报告中的模组名称）。"],
-                ["缺少必需模组", "请安装报告中所列的前置依赖模组。"],
-                ["Forge 缺少依赖", "请安装报告中列出的前置模组。"],
-                ["重复模组", "请在 mods 文件夹中删除重复的模组文件。"],
-                ["模组注入失败 (NoSuchMethodError)", "请更新或移除与游戏版本不兼容的模组。"],
-                ["Mixin 注入失败", "请更新或移除注入失败的模组。"],
-                ["配置文件加载失败", "请删除对应模组的配置文件（config 目录）后重试。"],
+                ["模组冲突", "请移除冲突的模组之一（见崩溃报告中的模组名称）。", "涉及模组：sodium 与 iris 冲突"],
+                ["缺少必需模组", "请安装报告中所列的前置依赖模组。", "涉及模组：create 需要前置 flywheel"],
+                ["Forge 缺少依赖", "请安装报告中列出的前置模组。", "依赖详情：geckolib"],
+                ["重复模组", "请在 mods 文件夹中删除重复的模组文件。", "重复模组：sodium（sodium-fabric-0.6.0.jar）"],
+                ["模组注入失败 (NoSuchMethodError)", "请更新或移除与游戏版本不兼容的模组。", "相关类：net.example.mod.ClientRenderer"],
+                ["Mixin 注入失败", "请更新或移除注入失败的模组。", "涉及模组：jade"],
+                ["配置文件加载失败", "请删除对应模组的配置文件（config 目录）后重试。", "涉及模组：create · 配置文件：create-client.toml"],
                 ["游戏文件被修改", "请使用版本管理中的「校验/修复」功能修复游戏文件。"],
                 ["Forge 安装不完整", "请删除该版本后重新安装 Forge。"]
             ]
             var manyCauses = []
             var manyAdvices = []
+            var manyDetails = []
             for (var i = 0; i < sampleCauses.length; ++i) {
                 manyCauses.push(sampleCauses[i][0])
                 manyAdvices.push(sampleCauses[i][1])
+                manyDetails.push(sampleCauses[i].length > 2 ? sampleCauses[i][2] : "")
             }
             dlg.showNotice({
                 noticeId: 9002, analyzing: false, runtime: true, isValid: true,
@@ -302,7 +315,7 @@ Item {
                 type: "minecraft", filePath: "crash-reports/crash-2026-12-20_23.50.14-client.txt",
                 exitSummary: "已退出（退出码 -1）",
                 reason: "java.lang.RuntimeException: many possible causes overflow check",
-                possibleCauses: manyCauses, suggestions: manyAdvices,
+                possibleCauses: manyCauses, causeDetails: manyDetails, suggestions: manyAdvices,
                 inferenceFallback: "暂时无法从现有日志推断出明确原因，可导出完整报告进一步排查。"
             })
         } else if (dlg.demoUnknown) {
@@ -312,7 +325,8 @@ Item {
                 type: "minecraft", filePath: "crash-reports/crash-2026-12-20_22.10.33-client.txt",
                 exitSummary: "已退出（退出码 1）",
                 reason: "Unexpected error while rendering an unknown modded block",
-                possibleCauses: [], suggestions: [],
+                possibleCauses: [], causeDetails: [], suggestions: [],
+                suspectedMods: ["examplemod", "mysterylib"],
                 inferenceFallback: "暂时无法从现有日志推断出明确原因，可导出完整报告进一步排查。"
             })
         } else {
@@ -337,9 +351,10 @@ Item {
                 gameVersion: "26.2", timestamp: new Date().toISOString(),
                 type: "minecraft", filePath: "crash-reports/crash-2026-12-20_22.08.15-client.txt",
                 exitSummary: "仍在运行（停在崩溃界面）",
-                reason: "java.lang.OutOfMemoryError: Java heap space",
-                possibleCauses: ["内存不足"],
-                suggestions: ["内存不足！请在启动设置中增大内存分配，或关闭其他占用内存的程序后重试。"],
+                reason: "ModResolutionException: Found conflicting mods: sodium conflicts with iris",
+                possibleCauses: ["模组冲突"],
+                causeDetails: ["涉及模组：sodium 与 iris 冲突"],
+                suggestions: ["模组冲突！请移除冲突的模组之一（见报告中的模组名称）。"],
                 inferenceFallback: "暂时无法从现有日志推断出明确原因，可导出完整报告进一步排查。"
             })
         }
@@ -625,6 +640,18 @@ Item {
                                             x: 12
                                             width: parent.width - 12
                                             visible: text.length > 0
+                                            text: dlg.detailAt(index)
+                                            color: Theme.accentText
+                                            font.family: Theme.fontFamily
+                                            font.pixelSize: 12
+                                            font.weight: Font.DemiBold
+                                            wrapMode: Text.Wrap
+                                            lineHeight: 1.4
+                                        }
+                                        Text {
+                                            x: 12
+                                            width: parent.width - 12
+                                            visible: text.length > 0
                                             text: dlg.adviceAt(index)
                                             color: Theme.fg2
                                             font.family: Theme.fontFamily
@@ -661,6 +688,22 @@ Item {
                                     wrapMode: Text.Wrap
                                     lineHeight: 1.5
                                 }
+                            }
+
+                            // 没有明确规则依据时：堆栈关键词只作为不确定线索展示
+                            Text {
+                                width: parent.width
+                                visible: !dlg.analyzing && dlg.causes().length === 0
+                                         && dlg.suspectedKeywords().length > 0
+                                text: dlg.suspectedKeywords().length > 0
+                                      ? qsTr("疑似相关关键词（不保证）：%1").arg(dlg.suspectedKeywords().join(" · "))
+                                      : ""
+                                color: Theme.fg3
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 11
+                                wrapMode: Text.Wrap
+                                lineHeight: 1.4
+                                opacity: dlg.inferenceIn
                             }
                         }
                     }

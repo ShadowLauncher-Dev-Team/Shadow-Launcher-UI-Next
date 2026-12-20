@@ -11,6 +11,7 @@
 #include <QTemporaryDir>
 #include <QDateTime>
 #include <QTextStream>
+#include <QRegularExpression>
 #include <private/qzipreader_p.h>
 #include <private/qzipwriter_p.h>
 
@@ -66,6 +67,13 @@ static CrashSessionInfo runtimeInfo(qint64 startedAtMs)
     info.processAlive = false;
     info.trigger = QStringLiteral("process_exit");
     return info;
+}
+
+static QString detailForCause(const CrashReport& r, const QString& title)
+{
+    const int i = r.possibleCauses.indexOf(title);
+    if (i < 0 || i >= r.causeDetails.size()) return {};
+    return r.causeDetails.at(i);
 }
 
 int main(int argc, char** argv)
@@ -329,6 +337,157 @@ int main(int argc, char** argv)
               QStringLiteral("same cause title appears once"));
         check(r.possibleCauses.size() == r.suggestions.size(),
               QStringLiteral("deduplicated cause/advice stay aligned"));
+    }
+
+    // ── 12. Every declared capture name must be a named group in its regex ──
+    fprintf(stdout, "[12] capture names match regex named groups\n");
+    {
+        for (const CrashRule& rule : CrashDetector::rules()) {
+            const QRegularExpression re(rule.pattern,
+                                        QRegularExpression::CaseInsensitiveOption |
+                                        QRegularExpression::MultilineOption);
+            check(re.isValid(), QStringLiteral("regex valid: ") + rule.id);
+            if (!re.isValid()) continue;
+            const QStringList names = re.namedCaptureGroups();
+            for (const QString& cap : rule.captures) {
+                if (!names.contains(cap))
+                    check(false, rule.id + QStringLiteral(" missing named group ") + cap);
+            }
+        }
+    }
+
+    // ── 13. Fabric mod conflict → concrete mod pair ──
+    fprintf(stdout, "[13] concrete mod conflict capture\n");
+    {
+        QTemporaryDir dir;
+        writeText(dir.path() + QStringLiteral("/crash-reports/crash-conflict.txt"), QStringLiteral(
+            "---- Minecraft Crash Report ----\n"
+            "Description: Mod resolution failure\n\n"
+            "ModResolutionException: Found conflicting mods: sodium conflicts with iris\n"
+            "A detailed walkthrough of the error, its code path and all known details is as follows:\n"));
+        CrashDetector d;
+        CrashReport r = d.analyzeCrash(dir.path(), {}, {}, {}, runtimeInfo(sessionStart));
+        const QString detail = detailForCause(r, QStringLiteral("模组冲突"));
+        check(r.possibleCauses.contains(QStringLiteral("模组冲突")), QStringLiteral("conflict cause present"));
+        check(detail == QStringLiteral("涉及模组：sodium 与 iris 冲突"),
+              QStringLiteral("conflict detail names both mods"));
+        check(!r.possibleCauses.contains(QStringLiteral("模组依赖解析失败")),
+              QStringLiteral("generic resolution cause suppressed"));
+        check(r.possibleCauses.size() == r.causeDetails.size()
+              && r.possibleCauses.size() == r.suggestions.size(),
+              QStringLiteral("cause/detail/advice aligned"));
+        const QString md = readAll(r.reportFilePath);
+        check(md.contains(QStringLiteral("涉及模组：sodium 与 iris 冲突")),
+              QStringLiteral("report contains concrete conflict"));
+    }
+
+    // ── 14. Missing required mod → concrete dependency ──
+    fprintf(stdout, "[14] concrete missing dependency capture\n");
+    {
+        QTemporaryDir dir;
+        writeText(dir.path() + QStringLiteral("/crash-reports/crash-missing.txt"), QStringLiteral(
+            "---- Minecraft Crash Report ----\n"
+            "Description: Mod resolution failure\n\n"
+            "ModResolutionException: Could not find required mod: create requires flywheel\n"
+            "A detailed walkthrough of the error, its code path and all known details is as follows:\n"));
+        CrashDetector d;
+        CrashReport r = d.analyzeCrash(dir.path(), {}, {}, {}, runtimeInfo(sessionStart));
+        check(detailForCause(r, QStringLiteral("缺少必需模组"))
+                  == QStringLiteral("涉及模组：create 需要前置 flywheel"),
+              QStringLiteral("missing dependency detail"));
+        check(!r.possibleCauses.contains(QStringLiteral("模组依赖解析失败")),
+              QStringLiteral("generic resolution cause suppressed"));
+    }
+
+    // ── 15. Missing Minecraft version → specific mod + required version ──
+    fprintf(stdout, "[15] mod requires another Minecraft version\n");
+    {
+        QTemporaryDir dir;
+        writeText(dir.path() + QStringLiteral("/crash-reports/crash-mcver.txt"), QStringLiteral(
+            "---- Minecraft Crash Report ----\n"
+            "Description: Mod resolution failure\n\n"
+            "ModResolutionException: Could not find required mod: fancymod requires {minecraft @ 1.20.1}\n"));
+        CrashDetector d;
+        CrashReport r = d.analyzeCrash(dir.path(), {}, {}, {}, runtimeInfo(sessionStart));
+        check(detailForCause(r, QStringLiteral("模组与 MC 版本不匹配"))
+                  == QStringLiteral("涉及模组：fancymod 需要 Minecraft 1.20.1"),
+              QStringLiteral("Minecraft version dependency detail"));
+        check(!r.possibleCauses.contains(QStringLiteral("缺少必需模组")),
+              QStringLiteral("generic missing rule does not also match"));
+    }
+
+    // ── 16. Forge loading crash, Mixin, config, duplicate mod captures ──
+    fprintf(stdout, "[16] Forge/Mixin/config/duplicate captures\n");
+    {
+        QTemporaryDir dir;
+        writeText(dir.path() + QStringLiteral("/crash-reports/crash-mods.txt"), QStringLiteral(
+            "---- Minecraft Crash Report ----\n"
+            "Description: Multiple mod failures for capture test\n\n"
+            "LoaderExceptionModCrash: Caught exception from Awesome Mod (awesomemod)\n"
+            "Mixin apply for mod jade failed\n"
+            "Failed loading config file config/create-client.toml of type TOML for modid create\n"
+            "Found a duplicate mod sodium at C:/Users/someone/AppData/Roaming/.minecraft/mods/sodium.jar\n"
+            "A detailed walkthrough of the error, its code path and all known details is as follows:\n"));
+        CrashDetector d;
+        CrashReport r = d.analyzeCrash(dir.path(), {}, {}, {}, runtimeInfo(sessionStart));
+        check(detailForCause(r, QStringLiteral("Forge 加载模组崩溃"))
+                  == QStringLiteral("涉及模组：Awesome Mod（awesomemod）"),
+              QStringLiteral("Forge crashed mod name + id"));
+        check(detailForCause(r, QStringLiteral("Mixin 应用失败")) == QStringLiteral("涉及模组：jade"),
+              QStringLiteral("Mixin failed mod id"));
+        check(detailForCause(r, QStringLiteral("配置文件加载失败"))
+                  == QStringLiteral("涉及模组：create · 配置文件：config/create-client.toml"),
+              QStringLiteral("config failure mod + relative file"));
+        check(detailForCause(r, QStringLiteral("重复模组"))
+                  == QStringLiteral("重复模组：sodium（sodium.jar）"),
+              QStringLiteral("duplicate mod name + safe basename"));
+        check(!detailForCause(r, QStringLiteral("重复模组")).contains(QStringLiteral("Users")),
+              QStringLiteral("absolute user path not leaked into detail"));
+        check(r.possibleCauses.size() == r.causeDetails.size()
+              && r.possibleCauses.size() == r.suggestions.size(),
+              QStringLiteral("cause/detail/advice aligned"));
+        check(!r.possibleCauses.contains(QStringLiteral("Mixin 注入失败")),
+              QStringLiteral("generic mixin cause suppressed by specific rule"));
+    }
+
+    // ── 17. Old Java version captures required class file version ──
+    fprintf(stdout, "[17] Java too old detail\n");
+    {
+        QTemporaryDir dir;
+        writeText(dir.path() + QStringLiteral("/crash-reports/crash-java-old.txt"), QStringLiteral(
+            "---- Minecraft Crash Report ----\n"
+            "Description: java.lang.UnsupportedClassVersionError\n\n"
+            "java.lang.UnsupportedClassVersionError: example/Foo has been compiled by a more recent version: foo version 61.0\n"));
+        CrashDetector d;
+        CrashReport r = d.analyzeCrash(dir.path(), {}, {}, {}, runtimeInfo(sessionStart));
+        check(detailForCause(r, QStringLiteral("Java 版本过低"))
+                  == QStringLiteral("需要 Java 17（class file 61）"),
+              QStringLiteral("Java version detail from class file version"));
+    }
+
+    // ── 18. Mod List is not a suspect list; stack keywords are heuristic only ──
+    fprintf(stdout, "[18] mod list not treated as suspects; keywords labelled heuristic\n");
+    {
+        QTemporaryDir dir;
+        writeText(dir.path() + QStringLiteral("/crash-reports/crash-unknown-mods.txt"), QStringLiteral(
+            "---- Minecraft Crash Report ----\n"
+            "Description: Some unknown failure\n\n"
+            "java.lang.IllegalStateException: mystery\n"
+            "\tat some.unknown.Thing.run(Thing.java:9)\n"
+            "A detailed walkthrough of the error, its code path and all known details is as follows:\n"
+            "-- Mod List --\n"
+            "Sodium | 0.6.0 | minecraft\n"
+            "Iris | 1.7.0 | minecraft\n"));
+        CrashDetector d;
+        CrashReport r = d.analyzeCrash(dir.path(), {}, {}, {}, runtimeInfo(sessionStart));
+        check(r.possibleCauses.isEmpty(), QStringLiteral("no confirmed cause"));
+        check(!r.suspectedMods.contains(QStringLiteral("Sodium"))
+              && !r.suspectedMods.contains(QStringLiteral("Iris")),
+              QStringLiteral("installed Mod List entries are not suspects"));
+        check(r.suspectedMods.contains(QStringLiteral("some")), QStringLiteral("stack keyword kept as heuristic"));
+        const QString md = readAll(r.reportFilePath);
+        check(md.contains(QStringLiteral("疑似相关关键词（不保证）：")),
+              QStringLiteral("report labels keywords as uncertain"));
     }
 
     if (g_failed == 0) {
