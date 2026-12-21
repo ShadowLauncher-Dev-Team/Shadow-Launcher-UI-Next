@@ -150,6 +150,7 @@ void LaunchBackend::launch(const QString& versionId, const QString& username,
     }
 
     m_launching = true;
+    m_launchAttemptMs = QDateTime::currentMSecsSinceEpoch();
     m_launchFailed = false;
     m_launchFailReason.clear();
     // 新一轮启动必须丢掉上一轮的预检失败原因，否则它会顶掉这次的分析结果。
@@ -293,6 +294,8 @@ void LaunchBackend::detachAllGames()
             o.insert(QStringLiteral("pid"), double(pid));
             o.insert(QStringLiteral("version"), ver);
             o.insert(QStringLiteral("created"), double(processCreationTimeMs(pid)));
+            o.insert(QStringLiteral("runDir"), launcher->versionGameDir());
+            o.insert(QStringLiteral("startedAt"), double(launcher->property("launchStartedAtMs").toLongLong()));
             persisted.append(o);
         }
     }
@@ -338,6 +341,16 @@ void LaunchBackend::adoptDetachedGames()
 
         Launcher* launcher = new Launcher(this);
         launcher->setProperty("launchVersion", ver);
+        launcher->setGameDir(m_gameDir);
+        QString runDir = o.value(QStringLiteral("runDir")).toString();
+        if (runDir.isEmpty())
+            runDir = m_versionGameDir.isEmpty() ? m_gameDir : m_versionGameDir;
+        launcher->setVersionGameDir(runDir);
+        qint64 startedAt = qint64(o.value(QStringLiteral("startedAt")).toDouble());
+        if (startedAt <= 0) startedAt = recordedCreated > 0 ? recordedCreated : QDateTime::currentMSecsSinceEpoch();
+        launcher->setProperty("launchStartedAtMs", startedAt);
+        launcher->setProperty("launchStartedAt", startedAt / 1000);
+        launcher->setProperty("crashNotified", false);
         launcher->adoptDetachedProcess(pid);
         m_runningLaunchers.append(launcher);
 
@@ -345,6 +358,8 @@ void LaunchBackend::adoptDetachedGames()
         keep.insert(QStringLiteral("pid"), double(pid));
         keep.insert(QStringLiteral("version"), ver);
         keep.insert(QStringLiteral("created"), double(nowCreated));
+        keep.insert(QStringLiteral("runDir"), runDir);
+        keep.insert(QStringLiteral("startedAt"), double(startedAt));
         alive.append(keep);
         ++adopted;
     }
@@ -357,6 +372,7 @@ void LaunchBackend::adoptDetachedGames()
         startLanLogWatch();
         // 接管来的进程也没有 finished 信号：必须轮询 PID 才知道它何时退出
         ensureGamePoller();
+        ensureCrashWatch();
         emit runningCountChanged();
         emit isRunningChanged();
     } else if (!arr.isEmpty()) {
@@ -396,6 +412,8 @@ void LaunchBackend::persistRunningGamesAsDetached()
         o.insert(QStringLiteral("pid"), double(pid));
         o.insert(QStringLiteral("version"), launcher->property("launchVersion").toString());
         o.insert(QStringLiteral("created"), double(processCreationTimeMs(pid)));
+        o.insert(QStringLiteral("runDir"), launcher->versionGameDir());
+        o.insert(QStringLiteral("startedAt"), double(launcher->property("launchStartedAtMs").toLongLong()));
         persisted.append(o);
     }
     writeDetachedGamesJson(detachedGamesFilePath(m_gameDir), persisted);
@@ -424,6 +442,23 @@ void LaunchBackend::onGameProcessPoll()
         if (pid <= 0 || created >= 0)
             continue;                        // 进程还活着
         qCInfo(logLaunch) << QStringLiteral("[启动] 接管的游戏进程已退出 PID=%1").arg(pid);
+        // 接管进程没有退出码：只能靠本次会话内新生成的崩溃报告确认它是不是崩溃。
+        if (!launcher->property("crashNotified").toBool()) {
+            const QString runDir = launcher->versionGameDir().isEmpty()
+                ? (m_versionGameDir.isEmpty() ? m_gameDir : m_versionGameDir)
+                : launcher->versionGameDir();
+            const qint64 startedAt = launcher->property("launchStartedAtMs").toLongLong();
+            const QString hsErr = QDir::tempPath()
+                + QStringLiteral("/hs_err_pid%1.log").arg(pid);
+            const QString artifact = CrashDetector::findCrashArtifact(runDir, startedAt, hsErr);
+            if (!artifact.isEmpty()) {
+                launcher->setProperty("crashNotified", true);
+                qCWarning(logLaunch) << QStringLiteral("[崩溃监测] 接管进程退出后发现新的崩溃报告 PID=%1 文件=%2")
+                                            .arg(pid).arg(artifact);
+                beginRuntimeCrash(launcher, artifact, 0, false, false, false,
+                                  QStringLiteral("detached_exit"));
+            }
+        }
         m_runningLaunchers.removeAt(i);
         QTimer::singleShot(0, launcher, &QObject::deleteLater);
         removed = true;
@@ -1834,12 +1869,17 @@ void LaunchBackend::handleLaunchStarted(Launcher* launcher)
     // Add to running list
     // C3 进程面板要显示"运行了多久"：启动时刻记在 launcher 上，runningGames() 一起带出去。
     launcher->setProperty("launchStartedAt", QDateTime::currentSecsSinceEpoch());
+    launcher->setProperty("launchStartedAtMs", QDateTime::currentMSecsSinceEpoch());
+    launcher->setProperty("crashNotified", false);
     m_runningLaunchers.append(launcher);
     qCDebug(logLaunch) << "[PROCESS] Game added to running list (total:" << m_runningLaunchers.size() << ")";
     // 联机：游戏在跑就盯住它的 latest.log（26.2 新文案 / 接管进程无 stdout 时的唯一可靠通道）
     startLanLogWatch();
     // 进程轮询：接管来的游戏没有 QProcess，退出只能靠轮询发现
     ensureGamePoller();
+    // 崩溃监测：运行期间持续查看 crash-reports / hs_err，不必等游戏进程退出
+    // （MC 原版/Forge 崩溃后可能停在自带崩溃界面，进程还活着）。
+    ensureCrashWatch();
     emit runningCountChanged();
     emit isRunningChanged();
 
@@ -1860,6 +1900,7 @@ void LaunchBackend::handleLaunchStarted(Launcher* launcher)
         if (m_cancelled) return;  // Guard: cancel may have fired
         Launcher* launcher = weakLauncher.data();
         if (!launcher) return;    // launcher 已销毁（启动失败被清理），跳过
+        if (launcher->property("crashNotified").toBool()) return;  // 已走崩溃弹窗链路
         if (!launcher->isRunning()) {
             emit launchProgressChanged(0, tr("游戏进程意外退出"));
             emit launchCheckFailed(tr("进程存活"), tr("游戏进程在窗口出现前退出"));
@@ -1938,24 +1979,65 @@ void LaunchBackend::handleLaunchFinished(Launcher* launcher, bool success, const
     // 之后每次点启动都被"已在启动中"挡回去（实测 versions/<坏版本> 可稳定复现）。
     const bool everStarted = m_runningLaunchers.contains(launcher);
     if (everStarted) {
-        // Remove from running list
+        // 进程跑起来过：先取走收尾所需的数据（下面会 disconnect + deleteLater）。
+        const QString versionId = launcher->property("launchVersion").toString();
+        const QString launcherRunDir = launcher->versionGameDir();
+        const QString runDir = launcherRunDir.isEmpty()
+            ? (m_versionGameDir.isEmpty() ? m_gameDir : m_versionGameDir)
+            : launcherRunDir;
+        const qint64 startedAt = launcher->property("launchStartedAtMs").toLongLong();
+        const int exitCode = launcher->lastExitCode();
+        const bool exitCrashed = launcher->lastExitWasCrash();
+        const bool alreadyNotified = launcher->property("crashNotified").toBool();
+        const QString hsErr = QDir::tempPath()
+            + QStringLiteral("/hs_err_pid%1.log").arg(launcher->pid());
+        // 仅认「本次会话启动之后」新产生/更新的崩溃报告，避免把上次遗留的报告算进来。
+        const QString artifact = (!alreadyNotified && !runDir.isEmpty())
+            ? CrashDetector::findCrashArtifact(runDir, startedAt, hsErr)
+            : QString();
+        // 判定必须基于崩溃证据，而不是只看退出码：任务管理器/外部工具强制结束进程
+        // 同样会得到非 0 退出码，但不会生成新的崩溃报告/hs_err/JVM 致命错误。
+        // 证据来源：① 本次会话新产生的崩溃报告或 hs_err；② 进程最后输出的明确 JVM 致命错误
+        // （如 ExitOnOutOfMemoryError 的 Terminating due to .../OutOfMemoryError）。
+        const bool outputCrash = CrashDetector::outputIndicatesJvmCrash(launcher->recentOutput(80));
+        const bool crashed = alreadyNotified || !artifact.isEmpty() || outputCrash;
+
         m_runningLaunchers.removeOne(launcher);
-        qCDebug(logLaunch) << "[PROCESS] Game removed from running list (total:" << m_runningLaunchers.size() << ") success=" << success;
-        // BUGFIX: defer deletion — QProcess may still have pending queued signals
-        // Deferred via singleShot to a clean event-loop iteration
+        qCDebug(logLaunch) << "[PROCESS] Game removed from running list (total:"
+                           << m_runningLaunchers.size() << ") success=" << success
+                           << "crashed=" << crashed;
         launcher->disconnect();
         QTimer::singleShot(0, launcher, &QObject::deleteLater);
         emit runningCountChanged();
         if (m_runningLaunchers.isEmpty()) emit isRunningChanged();
-
-        // Always emit stopped for UI to react
         emit minecraftStopped();
         qCDebug(logLaunch) << "[PROCESS] minecraftStopped emitted";
 
-        if (!m_launching) {          // 已启动后的正常/异常退出：由死亡检查与 minecraftStopped 收尾
-            m_activeLauncher = nullptr;
+        if (crashed) {
+            if (!alreadyNotified) {
+                launcher->setProperty("crashNotified", true);
+                qCWarning(logLaunch) << QStringLiteral("[崩溃监测] 运行中的游戏异常退出 版本=%1 退出码=%2 异常终止=%3 报告=%4 JVM致命输出=%5")
+                                            .arg(versionId).arg(exitCode).arg(exitCrashed)
+                                            .arg(artifact.isEmpty() ? QStringLiteral("无") : artifact)
+                                            .arg(outputCrash);
+                beginRuntimeCrash(launcher, artifact, exitCode, exitCrashed, true, false,
+                                  QStringLiteral("process_exit"));
+            }
+            // 崩溃提示弹窗负责收尾（启动浮层若还在显示，由 beginRuntimeCrash 收起）；
+            // 运行中崩溃不再进入启动浮层的失败面板。
+            if (m_activeLauncher == launcher) m_activeLauncher = nullptr;
             return;
         }
+
+        if (!m_launching) {          // 已启动后的正常退出：由死亡检查与 minecraftStopped 收尾
+            if (!crashed) {
+                qCInfo(logLaunch) << QStringLiteral("[崩溃监测] 进程已退出但未发现崩溃证据，不视为崩溃 版本=%1 退出码=%2 异常终止=%3")
+                                         .arg(versionId).arg(exitCode).arg(exitCrashed);
+            }
+            if (m_activeLauncher == launcher) m_activeLauncher = nullptr;
+            return;
+        }
+        // 启动浮层还没收起时正常退出：沿用下面的成功收尾逻辑
     } else if (launcher != m_activeLauncher || m_cancelled) {
         qCDebug(logLaunch) << "[PROCESS] handleLaunchFinished skipped (killed or superseded)";
         return;
@@ -1994,10 +2076,9 @@ void LaunchBackend::handleLaunchFinished(Launcher* launcher, bool success, const
         // 2) Run analysis off the UI thread via singleShot
         m_pendingOutput = launcher->recentOutput(300);
         m_jvmFullLogPath = launcher->jvmFullLogPath();
-        m_launcherLogPath = QCoreApplication::applicationDirPath()
-                            + QStringLiteral("/logs/shadow_launcher_")
-                            + QDate::currentDate().toString(QStringLiteral("yyyy-MM-dd"))
-                            + QStringLiteral(".log");
+        // 用 logger 记录的真实会话文件；旧代码按「一天一个文件」拼路径，实际文件带时分秒，
+        // 导出的 launcher-log.txt 因此经常缺失。
+        m_launcherLogPath = currentLogFilePath();
         emit crashAnalysisStarted();
         QTimer::singleShot(120, this, &LaunchBackend::runCrashAnalysis);
     }
@@ -2531,14 +2612,23 @@ void LaunchBackend::runCrashAnalysis()
     const QString launcherLogPath = m_launcherLogPath;
     // 跨线程只读副本：成员可能在分析期间被下一次启动清掉。
     const QString precheckReason = m_precheckReason;
+    m_crashRunDir = gameDir;
+    m_crashExportDir.clear();
 
-    QtConcurrent::run([this, gameDir, pendingOutput, launcherLogPath, precheckReason]() {
+    CrashSessionInfo info;
+    info.startedAtMs = m_launchAttemptMs;
+    info.runtime = false;
+    info.gameVersion = m_pendingVersionId;
+    info.trigger = precheckReason.isEmpty() ? QStringLiteral("startup") : QStringLiteral("precheck");
+
+    QtConcurrent::run([this, gameDir, pendingOutput, launcherLogPath, precheckReason, info]() {
         CrashDetector detector;
-        CrashReport cr = detector.analyzeCrash(gameDir, pendingOutput, launcherLogPath, precheckReason);
+        CrashReport cr = detector.analyzeCrash(gameDir, pendingOutput, launcherLogPath, precheckReason, info);
         const QString reportFilePath = cr.reportFilePath;
+        const QString exportDir = cr.exportDir;
         const QVariantMap report = cr.toVariantMap();
 
-        QMetaObject::invokeMethod(this, [this, report, reportFilePath]() {
+        QMetaObject::invokeMethod(this, [this, report, reportFilePath, exportDir]() {
             // 原因由 detector 直接写入 precheckReason，报告文件与面板因此同源。
             qCDebug(logLaunch) << "[CRASH] analysis ready" << report.value("type").toString()
                                << report.value("reason").toString()
@@ -2546,12 +2636,216 @@ void LaunchBackend::runCrashAnalysis()
 
             // 保存诊断报告路径，供“导出全部日志”打包（zip 内含 analysis-report.md）
             m_crashReportPath = reportFilePath;
+            m_crashExportDir = exportDir;
 
             // 只发 crashAnalysisReady（v2 主信号）；crashDetected 是 legacy 兼容信号，
             // 双发会导致 QML onCrashDetected+onCrashAnalysisReady 都设置 crashData →
             // CrashDialog onCrashDataChanged 触发两次 open()（Popup 重复打开竞态）
             emit crashAnalysisReady(report);
             m_crashAnalysisRunning = false;
+        });
+    });
+}
+
+// ============================================================
+// Runtime crash monitoring (v3)
+// ============================================================
+
+void LaunchBackend::ensureCrashWatch()
+{
+    if (!m_crashWatch) {
+        m_crashWatch = new QTimer(this);
+        m_crashWatch->setInterval(1000);
+        connect(m_crashWatch, &QTimer::timeout, this, &LaunchBackend::onCrashWatchTick);
+    }
+    if (!m_crashWatch->isActive()) {
+        m_crashWatch->start();
+        qCInfo(logLaunch) << QStringLiteral("[崩溃监测] 运行期监测已启动（1s）");
+    }
+}
+
+void LaunchBackend::onCrashWatchTick()
+{
+    if (!m_crashWatch) return;
+    if (m_runningLaunchers.isEmpty()) {
+        m_crashWatch->stop();
+        return;
+    }
+
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    for (Launcher* launcher : m_runningLaunchers) {
+        if (!launcher || launcher->property("crashNotified").toBool()) continue;
+        const QString runDir0 = launcher->versionGameDir();
+        const QString runDir = runDir0.isEmpty()
+            ? (m_versionGameDir.isEmpty() ? m_gameDir : m_versionGameDir) : runDir0;
+        if (runDir.isEmpty()) continue;
+        const qint64 startedAt = launcher->property("launchStartedAtMs").toLongLong();
+        const qint64 pid = launcher->pid();
+        const QString hsErr = pid > 0
+            ? QDir::tempPath() + QStringLiteral("/hs_err_pid%1.log").arg(pid) : QString();
+        const QString artifact = CrashDetector::findCrashArtifact(runDir, startedAt, hsErr);
+        if (artifact.isEmpty()) continue;
+        // 崩溃报告写入需要一点时间：刚出现（<400ms）时等下一个 tick，避免读到半截报告。
+        const qint64 mtime = QFileInfo(artifact).lastModified().toMSecsSinceEpoch();
+        if (now - mtime < 400) continue;
+
+        bool alive = false;
+        if (launcher->isDetached())
+            alive = pid > 0 && processCreationTimeMs(pid) >= 0;
+        else
+            alive = launcher->isRunning();
+
+        launcher->setProperty("crashNotified", true);
+        qCWarning(logLaunch) << QStringLiteral("[崩溃监测] 检测到新的崩溃报告 版本=%1 PID=%2 进程存活=%3 文件=%4")
+                                    .arg(launcher->property("launchVersion").toString())
+                                    .arg(pid).arg(alive).arg(artifact);
+        // MC 原版/部分加载器崩溃后会停在自带崩溃界面，进程并未退出：
+        // 此时也必须立即弹窗，不能等进程结束。退出情形由 finished / 接管轮询立即收尾。
+        beginRuntimeCrash(launcher, artifact, 0, false, false, alive,
+                          QStringLiteral("crash_file"));
+    }
+}
+
+void LaunchBackend::beginRuntimeCrash(Launcher* launcher, const QString& artifactPath,
+                                      int exitCode, bool exitCrashed, bool exitCodeKnown,
+                                      bool processAlive, const QString& trigger)
+{
+    if (!launcher) return;
+
+    RuntimeCrashRequest req;
+    req.noticeId = ++m_crashSeq;
+    req.versionId = launcher->property("launchVersion").toString();
+    const QString runDir0 = launcher->versionGameDir();
+    req.runDir = runDir0.isEmpty()
+        ? (m_versionGameDir.isEmpty() ? m_gameDir : m_versionGameDir) : runDir0;
+    req.recentOutput = launcher->recentOutput(300);
+    req.jvmFullLogPath = launcher->jvmFullLogPath();
+    req.launcherLogPath = currentLogFilePath();
+    req.startedAtMs = launcher->property("launchStartedAtMs").toLongLong();
+    req.exitCode = exitCode;
+    req.exitCrashed = exitCrashed;
+    req.exitCodeKnown = exitCodeKnown;
+    req.processAlive = processAlive;
+    req.trigger = trigger;
+
+    m_runtimeNoticeId = req.noticeId;
+    m_crashRunDir = req.runDir;
+    m_crashExportDir.clear();
+    m_crashReportPath.clear();
+    m_pendingOutput = req.recentOutput;
+    m_jvmFullLogPath = req.jvmFullLogPath;
+    m_launcherLogPath = req.launcherLogPath;
+
+    // 崩溃发生在启动浮层还属于这个 launcher 的时候（进程刚起就崩）：
+    // 收起浮层，由崩溃提示弹窗接管。多实例场景下别的实例的启动浮层不受影响。
+    const bool ownsLaunchOverlay = (m_activeLauncher == launcher)
+        || (!m_launching && m_launchFinishedOk && m_activeLauncher == nullptr);
+    if (ownsLaunchOverlay) {
+        if (m_activeLauncher == launcher) m_activeLauncher = nullptr;
+        m_launching = false;
+        m_launchFinishedOk = false;
+        m_launchFailed = false;
+        m_launchFailReason.clear();
+        emit launchStateChanged();
+    }
+
+    QVariantMap notice;
+    notice[QStringLiteral("noticeId")] = QVariant::fromValue<qulonglong>(req.noticeId);
+    notice[QStringLiteral("runtime")] = true;
+    notice[QStringLiteral("analyzing")] = true;
+    notice[QStringLiteral("isValid")] = true;
+    notice[QStringLiteral("gameVersion")] = req.versionId;
+    notice[QStringLiteral("timestamp")] = (artifactPath.isEmpty()
+                                                ? QDateTime::currentDateTime()
+                                                : QFileInfo(artifactPath).lastModified()).toString(Qt::ISODate);
+    notice[QStringLiteral("filePath")] = artifactPath;
+    notice[QStringLiteral("exitCode")] = exitCode;
+    notice[QStringLiteral("exitCrashed")] = exitCrashed;
+    notice[QStringLiteral("exitCodeKnown")] = exitCodeKnown;
+    notice[QStringLiteral("processAlive")] = processAlive;
+    notice[QStringLiteral("type")] = QString();
+    notice[QStringLiteral("suspectedMods")] = QStringList();
+    notice[QStringLiteral("possibleCauses")] = QStringList();
+    notice[QStringLiteral("suggestions")] = QStringList();
+    notice[QStringLiteral("inferenceFallback")] = QString();
+    notice[QStringLiteral("trigger")] = trigger;
+
+    // 进程状态（与 CrashDetector 的正式报告同一口径；正式分析完成会覆盖）
+    QString exitSummary;
+    if (processAlive)
+        exitSummary = tr("仍在运行（停在崩溃界面）");
+    else if (!exitCodeKnown)
+        exitSummary = tr("已退出（退出码未知）");
+    else if (exitCrashed)
+        exitSummary = exitCode != 0 ? tr("异常终止（退出码 %1）").arg(exitCode)
+                                    : tr("异常终止");
+    else if (exitCode != 0)
+        exitSummary = tr("已退出（退出码 %1）").arg(exitCode);
+    else
+        exitSummary = tr("已退出（退出码 0）");
+    notice[QStringLiteral("exitSummary")] = exitSummary;
+
+    if (!artifactPath.isEmpty()) {
+        // 报告文件名已在事实行显示；分析中的「直接报错」留空，等后台读完报告再填。
+        notice[QStringLiteral("reason")] = QString();
+        notice[QStringLiteral("description")] = QString();
+    } else {
+        if (exitCrashed)
+            notice[QStringLiteral("reason")] = exitCode != 0
+                ? tr("异常终止（退出码 %1，未生成崩溃报告）").arg(exitCode)
+                : tr("异常终止（未生成崩溃报告）");
+        else if (exitCode != 0)
+            notice[QStringLiteral("reason")] = tr("游戏异常退出（退出码 %1，未生成崩溃报告）").arg(exitCode);
+        else
+            notice[QStringLiteral("reason")] = tr("游戏进程异常退出（未生成崩溃报告）");
+        notice[QStringLiteral("description")] = tr("游戏异常退出，正在整理日志与可能原因…");
+    }
+
+    qCWarning(logLaunch) << QStringLiteral("[崩溃监测] 触发崩溃提示 notice=%1 版本=%2 触发=%3 报告=%4 进程存活=%5 退出码=%6 异常终止=%7")
+                                .arg(req.noticeId).arg(req.versionId, trigger)
+                                .arg(artifactPath.isEmpty() ? QStringLiteral("无") : artifactPath)
+                                .arg(processAlive).arg(exitCode).arg(exitCrashed);
+    emit gameCrashDetected(notice);
+
+    // 立即弹出提示（analyzing 状态），后台线程再做完整分析。
+    const RuntimeCrashRequest reqCopy = req;
+    QTimer::singleShot(0, this, [this, reqCopy]() { runRuntimeCrashAnalysis(reqCopy); });
+}
+
+void LaunchBackend::runRuntimeCrashAnalysis(const RuntimeCrashRequest& req)
+{
+    qCInfo(logLaunch) << QStringLiteral("[崩溃分析] 运行中崩溃分析开始 notice=%1 目录=%2")
+                             .arg(req.noticeId).arg(req.runDir);
+    CrashSessionInfo info;
+    info.startedAtMs = req.startedAtMs;
+    info.runtime = true;
+    info.gameVersion = req.versionId;
+    info.exitCode = req.exitCode;
+    info.exitCrashed = req.exitCrashed;
+    info.exitCodeKnown = req.exitCodeKnown;
+    info.processAlive = req.processAlive;
+    info.trigger = req.trigger;
+
+    QtConcurrent::run([this, req, info]() {
+        CrashDetector detector;
+        CrashReport cr = detector.analyzeCrash(req.runDir, req.recentOutput, req.launcherLogPath, {}, info);
+        QVariantMap report = cr.toVariantMap();
+        report[QStringLiteral("noticeId")] = QVariant::fromValue<qulonglong>(req.noticeId);
+        report[QStringLiteral("runtime")] = true;
+        report[QStringLiteral("analyzing")] = false;
+
+        QMetaObject::invokeMethod(this, [this, report, req]() {
+            const QStringList causes = report.value(QStringLiteral("possibleCauses")).toStringList();
+            qCInfo(logLaunch) << QStringLiteral("[崩溃分析] 运行中崩溃分析完成 notice=%1 类型=%2 推断原因=%3 标准说辞=%4")
+                                     .arg(req.noticeId)
+                                     .arg(report.value(QStringLiteral("type")).toString())
+                                     .arg(causes.size())
+                                     .arg(causes.isEmpty());
+            if (req.noticeId == m_runtimeNoticeId) {
+                m_crashReportPath = report.value(QStringLiteral("reportFilePath")).toString();
+                m_crashExportDir = report.value(QStringLiteral("exportDir")).toString();
+            }
+            emit gameCrashAnalysisReady(report);
         });
     });
 }
@@ -2578,6 +2872,11 @@ QString LaunchBackend::exportCrashLogs(const QString& destDir)
         QDir().mkpath(base);
         QString ts = QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd-HHmmss"));
         zipPath = base + QStringLiteral("/crash-logs-") + ts + QStringLiteral(".zip");
+        int suffix = 2;
+        while (QFileInfo::exists(zipPath)) {
+            zipPath = base + QStringLiteral("/crash-logs-") + ts
+                      + QStringLiteral("-") + QString::number(suffix++) + QStringLiteral(".zip");
+        }
     } else if (!zipPath.endsWith(QLatin1String(".zip"), Qt::CaseInsensitive)) {
         zipPath += QStringLiteral(".zip");
     }
@@ -2586,10 +2885,14 @@ QString LaunchBackend::exportCrashLogs(const QString& destDir)
     // 2026-08-19：导出同样从「游戏实际运行目录」收集（隔离模式日志在运行目录）。
     //   共享/非隔离模式 m_versionGameDir==m_gameDir，行为与原实现一致，不回归。
     //   zip 落点仍用根目录 crash-analysis/（用户查找习惯不变）。
-    const QString runDir = m_versionGameDir.isEmpty() ? m_gameDir : m_versionGameDir;
-    // 打包 JVM 全量输出 + 最近截取 + 诊断报告 + 崩溃报告/日志
+    // 优先使用最近一次分析实际读取的运行目录（崩溃后用户切换版本也不会导错目录）。
+    QString runDir = m_crashRunDir;
+    if (runDir.isEmpty())
+        runDir = m_versionGameDir.isEmpty() ? m_gameDir : m_versionGameDir;
+    // 打包 JVM 全量输出 + 最近截取 + 诊断报告 + 崩溃报告/日志 + 分析快照
     QString result = detector.exportLogs(runDir, zipPath, m_launcherLogPath,
-                                         m_pendingOutput, m_crashReportPath, m_jvmFullLogPath);
+                                         m_pendingOutput, m_crashReportPath, m_jvmFullLogPath,
+                                         m_crashExportDir);
     if (!result.isEmpty()) {
         qCInfo(logLaunch) << "[崩溃分析] 日志已导出:" << result;
         emit logMessage(tr("日志已导出到: %1").arg(result));
@@ -2624,6 +2927,8 @@ void LaunchBackend::cleanupCrashArtifacts()
     const QString runDir = m_versionGameDir.isEmpty() ? m_gameDir : m_versionGameDir;
     if (runDir != m_gameDir)
         bases << (runDir + QStringLiteral("/crash-analysis"));
+    if (!m_crashRunDir.isEmpty() && m_crashRunDir != runDir && m_crashRunDir != m_gameDir)
+        bases << (m_crashRunDir + QStringLiteral("/crash-analysis"));
 
     int removed = 0;
     QStringList cleanedDirs;
@@ -2662,6 +2967,8 @@ void LaunchBackend::cleanupCrashArtifacts()
 
     // 重置内部状态，避免下次导出引用已删除的报告
     m_crashReportPath.clear();
+    m_crashExportDir.clear();
+    m_crashRunDir.clear();
     m_pendingOutput.clear();
     m_jvmFullLogPath.clear();
 }
@@ -2938,4 +3245,3 @@ int LaunchBackend::probeLanPortFromLogs() const
 }
 
 } // namespace ShadowLauncher
-

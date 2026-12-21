@@ -518,6 +518,8 @@ public:
     Q_INVOKABLE QString exportCrashLogs(const QString& destDir = {});
     Q_INVOKABLE void openPath(const QString& path);
     Q_INVOKABLE void cleanupCrashArtifacts();
+    /// 用户点击崩溃提示的「好的」后调用：通知主窗口/任务栏停止闪红提醒。
+    Q_INVOKABLE void acknowledgeCrashNotice();
     Q_INVOKABLE bool openSavesFolder(const QString& versionId = {});
     Q_INVOKABLE bool openScreenshotsFolder(const QString& versionId = {});
     Q_INVOKABLE bool openModsFolder(const QString& versionId = {});
@@ -846,6 +848,12 @@ signals:
     void crashAnalysisStarted();
     /// 异步分析完成（完整报告）
     void crashAnalysisReady(const QVariantMap& report);
+    /// 运行中的游戏崩溃：立即弹出崩溃提示（notice 为初始事实 + analyzing=true）
+    void gameCrashDetected(const QVariantMap& notice);
+    /// 运行中崩溃的完整分析结果（noticeId 与 gameCrashDetected 对应）
+    void gameCrashAnalysisReady(const QVariantMap& report);
+    /// 崩溃提示已被用户确认关闭（停止任务栏闪烁/红色错误态）
+    void crashNoticeAcknowledged();
     void isRunningChanged();
     void runningCountChanged();
     void resourceDownloadStateChanged();
@@ -1070,6 +1078,7 @@ private:
     QString m_currentLang = QStringLiteral("zh_CN");
     QVariantMap m_lastCrash;
     bool m_crashAnalyzing = false;
+    quint64 m_runtimeCrashNoticeId = 0;
     QString m_verifyReportPath;
     QString m_gameDir;
     QVariantList m_versionDetails;

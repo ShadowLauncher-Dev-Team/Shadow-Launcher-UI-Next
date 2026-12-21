@@ -334,6 +334,7 @@ qt_add_qml_module(ShadowLauncher
         ui/pages/VsLaunchPane.qml
         ui/ToastHost.qml
         ui/UpdateChangelogDialog.qml
+        ui/CrashDialog.qml
         ui/controls/SSwitch.qml
         ui/controls/SSegmented.qml
         ui/controls/SSelect.qml
@@ -976,6 +977,16 @@ if(SHADOW_BUILD_MODPACK_SELFTEST)
     )
     target_include_directories(Slf4jRealTest PRIVATE src)
     target_link_libraries(Slf4jRealTest PRIVATE Qt6::Core Qt6::Network Qt6::Gui Qt6::Widgets Qt6::GuiPrivate)
+
+    # 崩溃分析回归（2026-12-20）：本次会话证据过滤 / 原因推断不误报 / 标准说辞 / 整合导出
+    # 用法：CrashDetectorTest.exe   退出码 0=PASS 1=FAIL
+    add_executable(CrashDetectorTest
+        tests/test_crash_detector.cpp
+        src/core/crash_detector.cpp
+        src/utils/logger.cpp
+    )
+    target_include_directories(CrashDetectorTest PRIVATE src)
+    target_link_libraries(CrashDetectorTest PRIVATE Qt6::Core Qt6::CorePrivate)
 endif()
 
 # ============================================================

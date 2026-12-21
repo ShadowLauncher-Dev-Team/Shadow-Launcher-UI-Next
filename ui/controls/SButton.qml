@@ -19,6 +19,11 @@ Item {
     property bool danger: false
     // 灰态但**仍可点**：用于"未登录，点了去登录"这类引导（dimmed 是不可点，别混用）
     property bool muted: false
+    // 可选：调用方需要一组按钮完全等大时覆盖字号/图标尺寸；0 = 沿用 kind 默认
+    property int fontPx: 0
+    property int iconPx: 0
+    readonly property int _fontPx: root.fontPx > 0 ? root.fontPx : (root.kind === 0 ? 15 : 13)
+    readonly property int _iconPx: root.iconPx > 0 ? root.iconPx : (root.kind === 0 ? 18 : 14)
     // ── 色调 ──
     // "auto"：跟随当前配色方案（默认，普通页面用）
     // "dark"：固定在深色底上（启动页 / 账户页是照片页，背景永远是暗图，
@@ -85,7 +90,7 @@ Item {
         SIcon {
             visible: root.iconName !== ""
             name: root.iconName
-            size: root.kind === 0 ? 18 : 14
+            size: root._iconPx
             color: root.kind === 0
                    ? ((root.muted || root.dimmed) ? root._softFg3 : Theme.accentFg)
                    : (root.danger ? (root.onDark ? "#ff9a94" : Theme.dangerText) : root._softFg2)
@@ -96,14 +101,14 @@ Item {
             // （协议门禁 132px 的「Accept and continue」压在隔壁按钮上就是这么来的）。
             // 上限而不是固定宽度：正常情况下它仍按内容撑开，只有真的放不下才省略。
             Layout.maximumWidth: Math.max(0, root.width - 12
-                - ((root.iconName !== "") ? (root.kind === 0 ? 18 : 14) + 9 : 0))
+                - ((root.iconName !== "") ? root._iconPx + 9 : 0))
             elide: Text.ElideRight
             text: root.text
             color: root.kind === 0
                    ? ((root.muted || root.dimmed) ? root._softFg3 : Theme.accentFg)
                    : (root.danger ? (root.onDark ? "#ff9a94" : Theme.dangerText) : root._softFg)
             font.family: Theme.fontFamily
-            font.pixelSize: root.kind === 0 ? 15 : 13
+            font.pixelSize: root._fontPx
             font.weight: root.kind === 0 ? Font.DemiBold : Font.Normal
             font.letterSpacing: root.kind === 0 ? 0.4 : 0
         }
