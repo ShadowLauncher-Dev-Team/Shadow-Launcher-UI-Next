@@ -238,21 +238,25 @@ Item {
         Row {
             anchors.left: backBtn.right
             anchors.leftMargin: 14
+            anchors.right: parent.right
+            anchors.rightMargin: 24
             anchors.verticalCenter: parent.verticalCenter
             spacing: 12
 
             Text {
+                id: settingsTitle
                 text: qsTr("版本设置")
                 color: Theme.fg
                 font.family: Theme.fontFamily
                 font.pixelSize: 15
                 font.weight: Font.DemiBold
             }
-            Text {
+            SElidedText {
                 anchors.verticalCenter: parent.verticalCenter
-                text: page.versionId
+                width: Math.min(implicitWidth, Math.max(0, parent.width - settingsTitle.width - parent.spacing))
+                fullText: page.versionId
+                elide: Text.ElideMiddle
                 color: Theme.fg3
-                font.family: Theme.fontFamily
                 font.pixelSize: 11
             }
         }

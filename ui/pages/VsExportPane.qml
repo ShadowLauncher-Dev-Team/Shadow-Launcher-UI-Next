@@ -1122,14 +1122,16 @@ Item {
                     Repeater {
                         model: grpItem.items
                         delegate: Item {
-                            width: parent.width
+                            width: Math.max(0, parent.width - x)
                             height: 32
                             x: 32
                             Row {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.left: parent.left
+                                anchors.right: parent.right
                                 spacing: 9
                                 Rectangle {
+                                    id: packCheck
                                     width: 14
                                     height: 14
                                     radius: 4
@@ -1153,11 +1155,12 @@ Item {
                                         NumberAnimation { to: 1.0; duration: Theme.durFast / 2; easing.type: Theme.easePop }
                                     }
                                 }
-                                Text {
+                                SElidedText {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: modelData.name + (modelData.type === "dir" ? "/" : "")
+                                    width: Math.max(0, parent.width - packCheck.width - parent.spacing)
+                                    fullText: modelData.name + (modelData.type === "dir" ? "/" : "")
+                                    elide: Text.ElideMiddle
                                     color: pane.subChecked(grpItem.optId, modelData) ? Theme.fg : Theme.fg3
-                                    font.family: Theme.fontFamily
                                     font.pixelSize: 12
                                 }
                             }
@@ -1294,14 +1297,16 @@ Item {
                     Repeater {
                         model: saveItem.items
                         delegate: Item {
-                            width: parent.width
+                            width: Math.max(0, parent.width - x)
                             height: 32
                             x: 32
                             Row {
                                 anchors.verticalCenter: parent.verticalCenter
                                 anchors.left: parent.left
+                                anchors.right: parent.right
                                 spacing: 9
                                 Rectangle {
+                                    id: saveCheck
                                     width: 14; height: 14; radius: 4
                                     anchors.verticalCenter: parent.verticalCenter
                                     color: pane.checkedSaves.indexOf(modelData.name) >= 0 ? Theme.accent : Theme.bgCard2
@@ -1317,16 +1322,19 @@ Item {
                                         NumberAnimation { to: 1.0; duration: Theme.durFast / 2; easing.type: Theme.easePop }
                                     }
                                 }
-                                Text {
+                                SElidedText {
                                     anchors.verticalCenter: parent.verticalCenter
-                                    text: modelData.name
+                                    width: Math.min(implicitWidth, Math.max(0, parent.width - saveCheck.width
+                                                    - parent.spacing - (saveDate.visible ? saveDate.width + parent.spacing : 0)))
+                                    fullText: modelData.name
                                     color: pane.checkedSaves.indexOf(modelData.name) >= 0 ? Theme.fg : Theme.fg3
-                                    font.family: Theme.fontFamily
                                     font.pixelSize: 12
                                 }
                                 Text {
+                                    id: saveDate
                                     anchors.verticalCenter: parent.verticalCenter
                                     text: modelData.modified || ""
+                                    visible: text.length > 0
                                     color: Theme.line3
                                     font.family: Theme.fontFamily
                                     font.pixelSize: 10

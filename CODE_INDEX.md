@@ -337,6 +337,8 @@ tools/                    一次性脚本（抓数据/出图/验证），不属�
 | `ui/controls/SAcctChip.qml` | 账户胶囊（头像/名字/状态） | skinSource, status |
 | `ui/controls/SBgImage.qml` | 背景图取景、缩放与拖动交互 | source, zoom, cropX |
 | `ui/controls/SButton.qml` | 按钮（主/描边/危险/灰态） | kind, danger |
+| `ui/controls/SElidedText.qml` | 单行纯文本，省略时悬停查看完整内容 | fullText, elide |
+| `ui/controls/VsCardTitle.qml` | 版本设置中 Mod 和资源包卡片的名称、版本宽度分配 | nameText, versionText |
 | `ui/controls/SCard.qml` | 设置卡片容器 | title, cardPaddingTop |
 | `ui/controls/SDropZone.qml` | 全局拖入接收与提示遮罩 | dropped, accept, forceShow |
 | `ui/controls/SField.qml` | 浮动标签搜索框 | text, edited, blur |
