@@ -4,6 +4,7 @@
 // 这一页只回答"这个版本是什么状况"：身份、运行参数、内容数量、目录位置。
 // 所有计数走异步接口（listMods 同步版会逐个解 jar，会把 UI 卡住）。
 import QtQuick
+import QtQuick.Layouts
 import ShadowLauncher.Next
 
 Item {
@@ -110,8 +111,9 @@ Item {
             Item {
                 width: col.width
                 height: 40
-                Row {
+                RowLayout {
                     anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, Math.max(0, parent.width - (lastPlayedLabel.visible ? lastPlayedLabel.width + spacing : 0)))
                     spacing: 22
                     Text {
                         text: qsTr("加载器")
@@ -119,35 +121,36 @@ Item {
                         font.family: Theme.fontFamily
                         font.pixelSize: 11
                     }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: pane.loaderText
+                    SElidedText {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: 0
+                        fullText: pane.loaderText
                         color: Theme.fg
-                        font.family: Theme.fontFamily
                         font.pixelSize: 12
                     }
-                    Item { width: 1; height: 1 }
+                    Item { Layout.preferredWidth: 1 }
                     Text {
                         text: qsTr("游戏")
                         color: Theme.fg3
                         font.family: Theme.fontFamily
                         font.pixelSize: 11
                     }
-                    Text {
-                        anchors.verticalCenter: parent.verticalCenter
-                        text: pane.mcText
+                    SElidedText {
+                        Layout.fillWidth: true
+                        Layout.minimumWidth: Math.min(implicitWidth, 90)
+                        fullText: pane.mcText
                         color: Theme.fg
-                        font.family: Theme.fontFamily
                         font.pixelSize: 12
                     }
                 }
-                Text {
+                SElidedText {
+                    id: lastPlayedLabel
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(implicitWidth, parent.width / 3)
                     visible: pane.lastPlayed.length > 0
-                    text: pane.lastPlayed
+                    fullText: pane.lastPlayed
                     color: Theme.fg3
-                    font.family: Theme.fontFamily
                     font.pixelSize: 11
                 }
             }

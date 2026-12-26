@@ -241,38 +241,22 @@ Item {
                     anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 5
-                    Row {
-                        spacing: 8
-                        Text {
-                            text: modelData.modName || modelData.fileName || ""
-                            color: parent.parent.on ? Theme.fg : Theme.fg2
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 14
-                            font.weight: Font.DemiBold
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: modelData.version || ""
-                            // 版本号可能确实不知道（见 local_mod_manager 的占位符清理）：
-                            // 空的时候不占位，免得名字后面拖一截空档。
-                            visible: text.length > 0
-                            color: Theme.fg3
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 11
-                        }
+                    VsCardTitle {
+                        width: parent.width
+                        nameText: modelData.modName || modelData.fileName || ""
+                        nameColor: modRow.on ? Theme.fg : Theme.fg2
+                        versionText: modelData.version || ""
                     }
-                    Text {
+                    SElidedText {
                         width: parent.width
                         visible: text.length > 0
-                        text: modelData.description || ""
+                        fullText: modelData.description || ""
                         color: Theme.fg2
-                        elide: Text.ElideRight
-                        font.family: Theme.fontFamily
                         font.pixelSize: 12
                     }
-                    Text {
+                    SElidedText {
                         width: parent.width
-                        text: (modelData.fileName || "") + (modelData.fileSizeText ? (" · " + modelData.fileSizeText) : "")
+                        fullText: (modelData.fileName || "") + (modelData.fileSizeText ? (" · " + modelData.fileSizeText) : "")
                         color: Theme.fg3
                         elide: Text.ElideMiddle
                         font.family: "Consolas"

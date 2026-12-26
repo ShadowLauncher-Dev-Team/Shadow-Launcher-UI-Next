@@ -214,35 +214,21 @@ Item {
                     anchors.rightMargin: 12
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 5
-                    Row {
-                        spacing: 8
-                        Text {
-                            text: modelData.displayName || modelData.fileName || ""
-                            color: Theme.fg
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 14
-                            font.weight: Font.DemiBold
-                        }
-                        Text {
-                            anchors.verticalCenter: parent.verticalCenter
-                            text: modelData.versionLabel || ""
-                            color: Theme.fg3
-                            font.family: Theme.fontFamily
-                            font.pixelSize: 11
-                        }
+                    VsCardTitle {
+                        width: parent.width
+                        nameText: modelData.displayName || modelData.name || modelData.fileName || ""
+                        versionText: modelData.versionLabel || ""
                     }
-                    Text {
+                    SElidedText {
                         width: parent.width
                         visible: text.length > 0
-                        text: modelData.description || ""
+                        fullText: modelData.description || ""
                         color: Theme.fg2
-                        elide: Text.ElideRight
-                        font.family: Theme.fontFamily
                         font.pixelSize: 12
                     }
-                    Text {
+                    SElidedText {
                         width: parent.width
-                        text: (modelData.fileName || "") + (modelData.fileSizeText ? (" · " + modelData.fileSizeText) : "")
+                        fullText: (modelData.fileName || "") + (modelData.fileSizeText ? (" · " + modelData.fileSizeText) : "")
                         color: Theme.fg3
                         elide: Text.ElideMiddle
                         font.family: "Consolas"
