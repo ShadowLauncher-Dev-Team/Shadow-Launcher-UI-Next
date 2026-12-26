@@ -228,6 +228,11 @@ Item {
     }
     readonly property bool busy: b ? b.microsoftLoginBusy : false
     readonly property string statusLine: (b && b.msStatus) ? b.msStatus : ""
+    // 正版登录页的官方外链（只在正版面板展示）：「访问官网」去 Minecraft 官网，
+    // 「购买正版」去 Microsoft Store 的 Minecraft Java & Bedrock 版页面。
+    // 均交给系统默认浏览器打开，不在启动器内嵌浏览器。
+    readonly property string minecraftSiteUrl: "https://www.minecraft.net/zh-hans"
+    readonly property string minecraftBuyUrl: "https://www.xbox.com/zh-cn/games/store/minecraft-java-bedrock-edition-for-pc/9nxp44l49shj"
 
     // ── 皮肤与披风（衣柜）──
     // 模型只有两种：Mojang 的 variant 就是 CLASSIC / SLIM，没有「自动」。
@@ -1731,6 +1736,38 @@ Item {
                         text: page.busy ? qsTr("取消登录") : qsTr("开始登录")
                         busy: page.busy
                         onClicked: { if (page.busy) page.cancelMicrosoft(); else page.startMicrosoft() }
+                    }
+                    // 官网 / 购买正版：主按钮下方的次级入口。始终带下划线，
+                    // 悬停时提亮文字并变成手型光标；扩大命中区但不改变文字的排版位置。
+                    Row {
+                        id: premiumLinks
+                        spacing: 24
+                        Repeater {
+                            model: [
+                                { label: qsTr("访问官网"), url: page.minecraftSiteUrl },
+                                { label: qsTr("购买正版"), url: page.minecraftBuyUrl }
+                            ]
+                            delegate: Text {
+                                id: premiumLinkText
+                                text: modelData.label
+                                color: linkHover.hovered ? Theme.imageFg : Theme.accentText
+                                font.family: Theme.fontFamily
+                                font.pixelSize: 13
+                                font.underline: true
+                                Behavior on color {
+                                    ColorAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard }
+                                }
+                                HoverHandler {
+                                    id: linkHover
+                                    margin: 6
+                                    cursorShape: Qt.PointingHandCursor
+                                }
+                                TapHandler {
+                                    margin: 6
+                                    onTapped: Qt.openUrlExternally(modelData.url)
+                                }
+                            }
+                        }
                     }
                     // 登录进度卡：标题 + 明细（最多 3 行，超出省略）+ 呼吸点，高度随内容。
                     // 后端长文案（如"授权个人信息: ..."）要完整可见，不能被截成半句。

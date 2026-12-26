@@ -423,6 +423,16 @@
         <translation>開始登入</translation>
     </message>
     <message>
+        <location filename="../ui/pages/AccountPage.qml" line="1747"/>
+        <source>访问官网</source>
+        <translation>瀏覽官網</translation>
+    </message>
+    <message>
+        <location filename="../ui/pages/AccountPage.qml" line="1748"/>
+        <source>购买正版</source>
+        <translation>購買正版</translation>
+    </message>
+    <message>
         <location filename="../ui/pages/AccountPage.qml" line="1771"/>
         <source>正在登录 Microsoft 账号</source>
         <translation>正在登入 Microsoft 帳號</translation>
