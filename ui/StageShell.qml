@@ -290,6 +290,7 @@ Item {
     // 帮助文档：官网的 VitePress 站点。启动器不内嵌，直接开系统浏览器 ——
     // 文档、截图、更新节奏跟官网是同一份，也省得打包体积翻倍。
     readonly property string helpDocsUrl: "https://shadowlauncher.cn/docs/"
+    readonly property string sponsorUrl: "https://ifdian.net/a/xiaole1173"
     // 资源详情页（从资源库卡片打开）
     property bool resDetailOpen: false
     // 资源详情按"全屏独立页"处理：打开时侧栏收起、页面铺满整窗（与版本页/账户页同一套）
@@ -622,7 +623,7 @@ Item {
         hostWindow: root.hostWindow
         // 点击侧栏"下载"进下载页；点其它主项离开（侧栏常驻，页面内不需要返回键）
         onNavActivated: (key) => {
-            // key 是稳定标识（launch/download/multiplayer/settings/progress/help），
+            // key 是稳定标识（launch/download/multiplayer/settings/progress/help/sponsor），
             // 不是显示文案 —— 文案翻译后这些判断不能跟着变。
             if (key === "download") {
                 // 侧栏「下载」= 下载列表页：从配置态或独立进度页回来都先回到列表
@@ -666,6 +667,8 @@ Item {
                 // 侧栏这一项是子项（isMain=false），点它不会改高亮，页面也不需要切。
                 console.info("[ui] 打开帮助文档: " + root.helpDocsUrl)
                 Qt.openUrlExternally(root.helpDocsUrl)
+            } else if (key === "sponsor") {
+                Qt.openUrlExternally(root.sponsorUrl)
             }
         }
         // 快起：前 40% 时间就收掉大部分宽度，与页面淡入同帧开始，视觉上是一次动作。

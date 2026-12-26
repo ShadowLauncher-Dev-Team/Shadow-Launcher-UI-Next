@@ -499,6 +499,7 @@ qt6_add_resources(ShadowLauncher "icon_resources"
         icons/lucide/external-link.svg
         icons/lucide/compass.svg
         icons/lucide/book-open.svg
+        icons/lucide/heart.svg
         icons/lucide/users.svg
         icons/lucide/chevron-right.svg
 
