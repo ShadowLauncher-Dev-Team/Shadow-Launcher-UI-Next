@@ -8316,6 +8316,11 @@
         <source>帮助文档</source>
         <translation>帮助文档</translation>
     </message>
+    <message>
+        <location filename="../ui/SideBar.qml" line="49"/>
+        <source>赞助</source>
+        <translation>赞助</translation>
+    </message>
 </context>
 <context>
     <name>StagePage</name>
