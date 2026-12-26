@@ -1267,7 +1267,14 @@ Item {
                                         page.expandedLoader = ""
                                         return
                                     }
-                                    if (loaderCard.lkey !== "fabric_api" && page.activeLoader === loaderCard.lkey) {
+                                    if (loaderCard.lkey === "fabric_api") {
+                                        // Fabric API 的选中态记在 fabricApiVersion 上，不在 activeLoader；
+                                        // 已选中时再点整行 = 取消勾选它自己，保留已选的 Fabric。
+                                        if (page.fabricApiVersion.length > 0) {
+                                            page.clearFabricApi()
+                                            return
+                                        }
+                                    } else if (page.activeLoader === loaderCard.lkey) {
                                         page.deselectLoader()
                                         return
                                     }
