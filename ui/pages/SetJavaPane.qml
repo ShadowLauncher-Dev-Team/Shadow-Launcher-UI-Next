@@ -219,6 +219,12 @@ Item {
 
                     Rectangle {
                         anchors.fill: parent
+                        anchors.leftMargin: 1
+                        anchors.rightMargin: 1
+                        anchors.topMargin: 1
+                        // SetGroup 的 clip 只按矩形裁剪，选中背景需贴合卡片内侧圆角。
+                        topLeftRadius: Theme.rMd - 1
+                        topRightRadius: Theme.rMd - 1
                         color: pane.autoMode ? Theme.accentSoft : "transparent"
                         Behavior on color {
                             ColorAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard }
@@ -257,6 +263,8 @@ Item {
                     Rectangle {
                         anchors.left: parent.left
                         anchors.right: parent.right
+                        anchors.leftMargin: 1
+                        anchors.rightMargin: 1
                         anchors.bottom: parent.bottom
                         height: 1
                         color: Theme.line
@@ -288,9 +296,15 @@ Item {
                                                        ? modelData.current === true
                                                        : pane.s.javaPath === modelData.path)
                         readonly property bool manual: modelData.manual === true
+                        readonly property bool last: index === pane.javaList.length - 1
 
                         Rectangle {
                             anchors.fill: parent
+                            anchors.leftMargin: 1
+                            anchors.rightMargin: 1
+                            anchors.bottomMargin: jrow.last ? 1 : 0
+                            bottomLeftRadius: jrow.last ? Theme.rMd - 1 : 0
+                            bottomRightRadius: jrow.last ? Theme.rMd - 1 : 0
                             color: jrow.cur ? Theme.accentSoft : "transparent"
                             Behavior on color {
                                 ColorAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard }
@@ -393,10 +407,12 @@ Item {
                         Rectangle {
                             anchors.left: parent.left
                             anchors.right: parent.right
+                            anchors.leftMargin: 1
+                            anchors.rightMargin: 1
                             anchors.bottom: parent.bottom
                             height: 1
                             color: Theme.line
-                            visible: index < pane.javaList.length - 1
+                            visible: !jrow.last
                         }
 
                         MouseArea {
@@ -427,14 +443,6 @@ Item {
                         color: Theme.fg3
                         font.family: Theme.fontFamily
                         font.pixelSize: 12
-                    }
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 1
-                        color: Theme.line
                     }
                 }
             }
