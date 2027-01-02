@@ -2853,9 +2853,9 @@ void ResourceBackend::onShaderVersionsLoaded(const QVariantMap& slugToVersions)
 
 int ResourceBackend::downloadModFile(const QString& url, const QString& savePath,
                                       const QString& displayName, qint64 expectedSize,
-                                      const QString& sha1, qint64 receivedOffset, int resumeId)
+                                      const QString& sha1, qint64 receivedOffset, int resumeId, const QString& iconUrl)
 {
-    return m_modMgr->downloadModFile(url, savePath, displayName, expectedSize, sha1, receivedOffset, resumeId);
+    return m_modMgr->downloadModFile(url, savePath, displayName, expectedSize, sha1, receivedOffset, resumeId, iconUrl);
 }
 
 void ResourceBackend::cancelModFileDownload(int downloadId)
@@ -2897,9 +2897,9 @@ QString ResourceBackend::checkModFileTarget(const QString& dirPath, const QStrin
 }
 
 void ResourceBackend::onModFileDownloadStarted(int downloadId, const QString& fileName,
-                                                qint64 fileSize, const QString& displayName)
+                                                qint64 fileSize, const QString& displayName, const QString& iconUrl)
 {
-    emit modFileDownloadStarted(downloadId, fileName, fileSize, displayName);
+    emit modFileDownloadStarted(downloadId, fileName, fileSize, displayName, iconUrl);
 }
 
 void ResourceBackend::onModFileDownloadProgress(int downloadId, qint64 received, qint64 total, qint64 speed)

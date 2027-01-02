@@ -942,13 +942,13 @@ ShadowBackend::ShadowBackend(QObject* parent)
 
     // ── Mod file download forwarding ──
     connect(m_resource, &ResourceBackend::modFileDownloadStarted,
-            this, [this](int dlId, const QString& fileName, qint64 fileSize, const QString& displayName) {
+            this, [this](int dlId, const QString& fileName, qint64 fileSize, const QString& displayName, const QString& iconUrl) {
                 if (m_packDownload && m_packDownload->downloadId < 0
                     && QFileInfo(m_packDownload->zipPath).fileName() == fileName)
                     m_packDownload->downloadId = dlId;
                 QString cardId = QStringLiteral("mod:%1").arg(dlId);
                 m_modDownloadCards.insert(dlId, cardId);
-                if (m_version) m_version->addResourceCard(cardId, displayName.isEmpty() ? fileName : displayName);
+                if (m_version) m_version->addResourceCard(cardId, displayName.isEmpty() ? fileName : displayName, iconUrl);
                 emit modFileDownloadStarted(dlId, fileName, fileSize, displayName);
             });
     connect(m_resource, &ResourceBackend::modFileDownloadProgress,
@@ -4133,7 +4133,7 @@ int ShadowBackend::downloadModpack(const QString& url, const QString& filename, 
     emit modpackBusyChanged();
     const QString displayName = tr("整合包文件：%1").arg(versionName.isEmpty()
         ? (packName.isEmpty() ? filename : packName) : versionName);
-    const int id = m_resource->downloadModFile(url, path, displayName, size, sha1);
+    const int id = m_resource->downloadModFile(url, path, displayName, size, sha1, 0, -1, iconUrl);
     if (!m_packDownload || m_packDownload->downloadId != id) {
         // 同步跳过（未发 started）或启动失败时，不留下一个无法完成的待导入任务。
         if (m_packDownload && m_packDownload->downloadId < 0) {
@@ -4147,8 +4147,8 @@ int ShadowBackend::downloadModpack(const QString& url, const QString& filename, 
 
 int ShadowBackend::downloadModFile(const QString& url, const QString& savePath,
                                     const QString& displayName, qint64 expectedSize,
-                                    const QString& sha1, qint64 receivedOffset, int resumeId) {
-    return m_resource->downloadModFile(url, savePath, displayName, expectedSize, sha1, receivedOffset, resumeId);
+                                    const QString& sha1, qint64 receivedOffset, int resumeId, const QString& iconUrl) {
+    return m_resource->downloadModFile(url, savePath, displayName, expectedSize, sha1, receivedOffset, resumeId, iconUrl);
 }
 void ShadowBackend::cancelModFileDownload(int downloadId) {
     if (m_packDownload && m_packDownload->downloadId == downloadId) {

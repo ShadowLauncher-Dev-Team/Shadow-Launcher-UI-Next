@@ -153,6 +153,7 @@ struct InstallCard {
     QString iid;
     QString name;
     QString type;
+    QString iconUrl;
     qreal progress = 0.0;
     qint64 speed = 0;
     QString phase;

@@ -112,7 +112,7 @@ public:
 
     // Download a specific mod file to user-chosen path
     Q_INVOKABLE int downloadModFile(const QString& url, const QString& savePath, const QString& displayName,
-                                    qint64 expectedSize, const QString& sha1, qint64 receivedOffset = 0, int resumeId = -1);
+                                    qint64 expectedSize, const QString& sha1, qint64 receivedOffset = 0, int resumeId = -1, const QString& iconUrl = {});
     Q_INVOKABLE void cancelModFileDownload(int downloadId);
     Q_INVOKABLE void pauseModFileDownload(int downloadId);
     Q_INVOKABLE void resumeModFileDownload(int downloadId);
@@ -212,7 +212,7 @@ signals:
     void modVersionsProgress(int done, int total);
 
     // Mod file download (user-chosen save path)
-    void modFileDownloadStarted(int downloadId, const QString& fileName, qint64 fileSize, const QString& displayName);
+    void modFileDownloadStarted(int downloadId, const QString& fileName, qint64 fileSize, const QString& displayName, const QString& iconUrl);
     void modFileDownloadProgress(int downloadId, qint64 received, qint64 total, qint64 speed);
     void modFileDownloadFinished(int downloadId, bool success, const QString& filePath, const QString& displayName);
     void modFileDownloadFailed(int downloadId, const QString& errorDetail, const QString& displayName);
@@ -276,6 +276,7 @@ private:
         QString url;
         QString savePath;
         QString displayName;
+        QString iconUrl;
         qint64 expectedSize = 0;
         QString sha1;
         qint64 received = 0;

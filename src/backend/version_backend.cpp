@@ -7916,6 +7916,7 @@ InstallCard VersionBackend::resourceCardToInstallCard(const QString& cardId) con
     const QVariantMap cm = m_extraCards.value(cardId);
     c.type = cm.value(QStringLiteral("type"), QStringLiteral("resource")).toString();
     c.name = cm.value(QStringLiteral("displayName"), cardId).toString();
+    c.iconUrl = cm.value(QStringLiteral("iconUrl")).toString();
     c.progress = qBound(0.0, cm.value(QStringLiteral("totalProgress"), 0.0).toReal(), 1.0);
     c.speed = cm.value(QStringLiteral("speed"), QVariant::fromValue<qint64>(0)).value<qint64>();
     c.phase = cm.value(QStringLiteral("installPhase"), QString()).toString();
@@ -7927,12 +7928,13 @@ InstallCard VersionBackend::resourceCardToInstallCard(const QString& cardId) con
     return c;
 }
 
-void VersionBackend::addResourceCard(const QString& cardId, const QString& displayName) {
+void VersionBackend::addResourceCard(const QString& cardId, const QString& displayName, const QString& iconUrl) {
 
     QVariantMap c;
     c["installId"] = cardId;
     c["installType"] = QStringLiteral("resource");
     c["displayName"] = displayName;
+    c["iconUrl"] = iconUrl;
     c["totalProgress"] = 0.0;
     c["speed"] = QVariant::fromValue<qint64>(0);
     c["installPhase"] = QString();
@@ -7948,6 +7950,7 @@ void VersionBackend::addResourceCard(const QString& cardId, const QString& displ
         InstallCard card;
         card.iid = cardId;
         card.name = displayName;
+        card.iconUrl = iconUrl;
         card.type = QStringLiteral("resource");
         m_installCardsModel->appendRow(card);
     }
@@ -8064,6 +8067,7 @@ InstallCard VersionBackend::taskCardToInstallCard(const QString& cardId) const
     const QVariantMap m = m_taskCards.value(cardId);
     c.name = m.value(QStringLiteral("displayName"), cardId).toString();
     c.type = QStringLiteral("modpack");
+    c.iconUrl = m.value(QStringLiteral("iconUrl")).toString();
     c.progress = qBound(0.0, m.value(QStringLiteral("totalProgress"), 0.0).toReal(), 1.0);
     c.speed = m.value(QStringLiteral("speed"), QVariant::fromValue<qint64>(0)).value<qint64>();
     c.phase = m.value(QStringLiteral("installPhase"), QString()).toString();
@@ -8078,11 +8082,12 @@ InstallCard VersionBackend::taskCardToInstallCard(const QString& cardId) const
     return c;
 }
 
-void VersionBackend::addTaskCard(const QString& cardId, const QString& displayName)
+void VersionBackend::addTaskCard(const QString& cardId, const QString& displayName, const QString& iconUrl)
 {
     if (cardId.isEmpty()) return;
     QVariantMap m;
     m[QStringLiteral("displayName")] = displayName;
+    m[QStringLiteral("iconUrl")] = iconUrl;
     m[QStringLiteral("totalProgress")] = 0.0;
     m[QStringLiteral("speed")] = QVariant::fromValue<qint64>(0);
     m[QStringLiteral("installPhase")] = QString();
@@ -8421,6 +8426,7 @@ QVariant InstallCardModel::data(const QModelIndex& index, int role) const {
 
     switch (role) {
 
+    case IconUrlRole:   return c.iconUrl;
     case IidRole:       return c.iid;
 
     case NameRole:      return c.name;
@@ -8483,6 +8489,7 @@ QHash<int, QByteArray> InstallCardModel::roleNames() const {
 
     return {
 
+        {IconUrlRole, "iconUrl"},
         {IidRole, "iid"},
 
         {NameRole, "name"},
@@ -8620,6 +8627,7 @@ QVariantMap InstallCardModel::cardData(int row) const {
     QVariantMap map;
     if (row < 0 || row >= m_cards.size()) return map;
     const auto& c = m_cards[row];
+    map["iconUrl"] = c.iconUrl;
     map["iid"] = c.iid;
     map["name"] = c.name;
     map["type"] = c.type;

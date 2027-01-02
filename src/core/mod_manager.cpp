@@ -596,7 +596,7 @@ QString ModManager::checkModFileTarget(const QString& dirPath, const QString& fi
 
 int ModManager::downloadModFile(const QString& url, const QString& savePath,
                                  const QString& displayName, qint64 expectedSize,
-                                 const QString& sha1, qint64 receivedOffset, int resumeId)
+                                 const QString& sha1, qint64 receivedOffset, int resumeId, const QString& iconUrl)
 {
     // ── 落盘前查重（2026-12-03）──
     // 只拦「全新下载」：续传/重试（resumeId>=0 或 receivedOffset>0）是用户对同一文件的
@@ -632,6 +632,7 @@ int ModManager::downloadModFile(const QString& url, const QString& savePath,
     dl.url = url;
     dl.savePath = savePath;
     dl.displayName = displayName;
+    dl.iconUrl = iconUrl;
     dl.expectedSize = expectedSize;
     dl.sha1 = sha1;
     m_activeModDownloads[id] = dl;
@@ -639,7 +640,7 @@ int ModManager::downloadModFile(const QString& url, const QString& savePath,
     emit logMessage(tr("[下载] 开始下载 Mod: %1 → %2").arg(displayName, savePath));
     qCInfo(logApp) << QStringLiteral("下载Mod文件 id=%1 URL=%2").arg(id).arg(url);
     if (resumeId < 0) {
-        emit modFileDownloadStarted(id, QFileInfo(savePath).fileName(), expectedSize, displayName);
+        emit modFileDownloadStarted(id, QFileInfo(savePath).fileName(), expectedSize, displayName, iconUrl);
     }
 
     // ── 统一驿道（2026-08-02 回退：夸父在 Modrinth 高峰下分片超时风暴 + 首线程
@@ -779,11 +780,12 @@ void ModManager::resumeModFileDownload(int downloadId)
     QString displayName = it->displayName;
     qint64 expectedSize = it->expectedSize;
     QString sha1 = it->sha1;
+    const QString iconUrl = it->iconUrl;
     qint64 received = it->received;
     int oldId = it->id;
     m_activeModDownloads.erase(it);
     // 驿道断点续传路径（夸父 fd 路径已废弃，2026-08-07 清理）
-    downloadModFile(url, savePath, displayName, expectedSize, sha1, received, oldId);
+    downloadModFile(url, savePath, displayName, expectedSize, sha1, received, oldId, iconUrl);
 }
 
 void ModManager::retryModFileDownload(int downloadId)
@@ -795,12 +797,13 @@ void ModManager::retryModFileDownload(int downloadId)
     QString displayName = it->displayName;
     qint64 expectedSize = it->expectedSize;
     QString sha1 = it->sha1;
+    const QString iconUrl = it->iconUrl;
     // 断点续传：擦除前先取 received（erase 后迭代器失效，悬垂读取——2026-08-07 审计修复）
     qint64 received = it->received;
     QFile::remove(savePath);
     m_activeModDownloads.erase(it);
     emit logMessage(tr("[重试] 重试下载 Mod: %1").arg(displayName));
-    downloadModFile(url, savePath, displayName, expectedSize, sha1, received);
+    downloadModFile(url, savePath, displayName, expectedSize, sha1, received, -1, iconUrl);
 }
 
 // ═══════════════════════════════════════════════════════════

@@ -1705,7 +1705,7 @@ void ModpackInstallTask::initTaskCard()
     }
     m_cardSyncTimer->start();
     m_vb->setModpackCard(m_cardId, [this]() { cancel(); });   // 卡片原生取消控件转发
-    m_vb->addTaskCard(m_cardId, tr("导入整合包"));
+    m_vb->addTaskCard(m_cardId, tr("导入整合包"), m_packIcon);
     m_vb->updateTaskCardSteps(m_cardId, m_cardSteps);
     pushCardLog(tr("开始导入整合包"));
 }
