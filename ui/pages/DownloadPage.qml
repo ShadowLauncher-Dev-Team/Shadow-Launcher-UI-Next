@@ -414,10 +414,6 @@ Item {
             if (page.toast)
                 page.toast.show(ok ? qsTr("版本列表刷新成功") : qsTr("版本列表刷新失败"), 2200, ok ? "info" : "warning", true)
         }
-        function onCancelNotification(installId, message) {
-            if (page.toast && message && message.length > 0)
-                page.toast.show(message, 3000, "warning", true)
-        }
     }
 
     Rectangle { anchors.fill: parent; color: Theme.bg }

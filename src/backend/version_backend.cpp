@@ -1701,7 +1701,7 @@ void VersionBackend::finishStepsAsTerminal(const QString& installId, const QStri
     }
 }
 
-void VersionBackend::cancelVersionInstall(const QString& versionId)
+void VersionBackend::cancelVersionInstall(const QString& versionId, bool notifyUser)
 
 {
 
@@ -1986,7 +1986,8 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
         qDebug() << "[cancelVersionInstall] Merged card cancelled:" << versionId;
         // Do NOT emit installComplete here — that would trigger "下载完成" toast in QML.
         // cancelNotification already shows the correct cancel toast.
-        emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
+        if (notifyUser)
+            emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
         emit logMessage(tr("已取消 %1 的安装").arg(versionId));
         setInstalling(false);
         emit installStateChanged();
@@ -2012,13 +2013,18 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
         for (int i = 0; i < m_installQueue.size(); ++i) {
             if (m_installQueue[i] == versionId || m_installQueue[i] == resolvedId) {
                 m_installQueue.removeAt(i);
-                emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
+                if (notifyUser)
+                    emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
                 emit logMessage(tr("已取消队列中的 %1").arg(versionId));
                 emit installStateChanged();
                 emit downloadQueueChanged();
                 return;
             }
         }
+        // 卡片已经移除的迟到取消请求不再进入 JSON 阶段的取消分支。
+        if (!m_activeIds.contains(versionId) && !m_activeIds.contains(resolvedId)
+            && !m_pendingJsonReplies.contains(resolvedId)) return;
+
         // ── 下载器未创建（版本 JSON 下载阶段）的取消：
         // 标记取消（JSON 回来后 processVersionJson 会 abort 不创建下载器）+
         // 清理 activeIds/count —— 否则取消无效且 activeIds 残留导致重装卡死
@@ -2040,7 +2046,8 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
             finishStepsAsTerminal(resolvedId, QStringLiteral("failed"));
             updateCardFromSession(resolvedId, versionId, QStringLiteral("version"));
         }
-        emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
+        if (notifyUser)
+            emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
         emit logMessage(tr("已取消 %1 的安装").arg(versionId));
         emit installStateChanged();
         return;
@@ -2052,7 +2059,8 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
     auto dl = m_downloaders.value(resolvedId, nullptr);
     if (dl) dl->cancel();
 
-    emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
+    if (notifyUser)
+        emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
     emit logMessage(tr("已取消 %1 的安装").arg(versionId));
 
     m_activeIds.removeOne(resolvedId);

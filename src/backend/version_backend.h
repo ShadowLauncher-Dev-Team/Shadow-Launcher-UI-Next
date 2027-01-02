@@ -221,7 +221,8 @@ public:
     Q_INVOKABLE void refreshVersionList();
     Q_INVOKABLE void refreshInstalled();
     Q_INVOKABLE void installVersion(const QString& versionId);
-    Q_INVOKABLE void cancelVersionInstall(const QString& versionId);
+    // 整合包任务自行播报取消结果，停止其底层会话时传 false。
+    Q_INVOKABLE void cancelVersionInstall(const QString& versionId, bool notifyUser = true);
     /// 空闲时清扫遗留的 %TEMP%/shadow-merged-*（取消/失败后兜底）。
     /// 只在"没有任何活跃合并上下文 + 没有安装在跑"时执行，避免误删别人正在用的目录。
     /// 返回清扫掉的目录数。

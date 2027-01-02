@@ -6006,6 +6006,14 @@
 <context>
     <name>ShadowLauncher::ModpackInstallTask</name>
     <message>
+        <source>已取消整合包导入</source>
+        <translation>Modpack import cancelled</translation>
+    </message>
+    <message>
+        <source>已取消 %1 的安装</source>
+        <translation>Installation of %1 cancelled</translation>
+    </message>
+    <message>
         <source>等待选择可选组件</source>
         <translation>Waiting for optional component selection</translation>
     </message>
