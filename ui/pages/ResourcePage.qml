@@ -36,9 +36,8 @@ Item {
     property bool _autoOpened: false
 
     // ── 动效：入场预算 ──
-    // 后端是渐进式推送：一次搜索会多次 applyPool（清空+重填），如果每批都跑逐条入场，
-    // 网格会反复"抖"一遍。所以只给每次新搜索的前 staggerMax 个 delegate 发放延迟预算，
-    // 后续渐进补进来的条目直接到位。
+    // 后端渐进式推送，已有卡片原地更新。只给首次显示的 delegate 发放入场预算，
+    // 后续渐进合并直接到位。
     property int staggerBudget: 0
     // 骨架屏 / 卡片高光共用的相位（0..1），由本页统一推进，delegate 不各自持有动画
     property real shinePhase: 0
@@ -242,29 +241,63 @@ Item {
         settleTimer.restart()
     }
 
-    // 结果到达：按池子切片（后端已经是全量有序池）
+    function resourceKey(r) {
+        var source = r.source || "Modrinth"
+        return JSON.stringify([source, r.slug ? "slug" : "title",
+                               (r.slug || r.title || "").toLowerCase()])
+    }
+
+    // 结果到达：按池子切片，以来源和 slug 为身份增量更新网格。
+    // 慢源保护定时器可能原样重发已显示的池，不能因此销毁卡片或重跑入场动画。
     function applyPool(items) {
         page.pool = items || []
         if (page.pool.length > 0) page.searchError = ""
-        listModel.clear()
         var start = page.pageNo * page.pageSize
         var end = Math.min(start + page.pageSize, page.pool.length)
+        var keys = {}
+        for (var n = start; n < end; ++n)
+            keys[page.resourceKey(page.pool[n] || ({}))] = true
+        for (var old = listModel.count - 1; old >= 0; --old) {
+            if (!keys[listModel.get(old).resourceKey]) listModel.remove(old)
+        }
         for (var i = start; i < end; ++i) {
             var r = page.pool[i] || ({})
-            // 图标走司南缓存（原始 cdn .webp Qt 解不了，会整片空白）
-            var iconUrl = r.icon || ""
-            if (iconUrl && page.b) iconUrl = page.b.resolveIconUrl(iconUrl)
-            listModel.append({
+            var key = page.resourceKey(r)
+            var rowIndex = i - start
+            var existing = rowIndex
+            while (existing < listModel.count && listModel.get(existing).resourceKey !== key)
+                ++existing
+            var current = existing < listModel.count ? listModel.get(existing) : null
+            // 已回填的本地图标随卡片保留；未命中缓存的图标仍允许再次请求。
+            var iconRaw = r.icon || ""
+            var iconUrl = current && current.iconRaw === iconRaw ? current.icon : ""
+            if (!iconUrl && iconRaw) iconUrl = page.b ? page.b.resolveIconUrl(iconRaw) : iconRaw
+            var row = {
+                resourceKey: key,
                 title: r.title || r.slug || "",
                 zh: r.zh || "",
                 desc: r.desc || "",
                 icon: iconUrl,
-                iconRaw: r.icon || "",
+                iconRaw: iconRaw,
                 slug: r.slug || "",
                 downloads: r.downloads || 0,
                 source: r.source || "Modrinth",
                 dateModified: r.dateModified || ""
-            })
+            }
+            if (!current) {
+                listModel.insert(rowIndex, row)
+                continue
+            }
+            if (existing !== rowIndex) listModel.move(existing, rowIndex, 1)
+            current = listModel.get(rowIndex)
+            for (var role in row) {
+                if (current[role] !== row[role]) listModel.setProperty(rowIndex, role, row[role])
+            }
+        }
+        // 只允许首批可见卡片使用入场预算，晚到的资源即时加入。
+        if (page.staggerBudget > 0 && listModel.count > 0) {
+            grid.forceLayout()
+            page.staggerBudget = 0
         }
         // 验收钩子：--ui-detail-first 自动打开第一条（截图用，不影响正常交互）
         if (!page._autoOpened && listModel.count > 0
@@ -469,11 +502,18 @@ Item {
 
                 // 入场：从下方 14px + 0 透明浮上来，按格子序号错峰
                 property bool shown: false
+                property bool animateEntrance: false
                 opacity: cell.shown ? 1 : 0
-                Behavior on opacity { NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeEnter } }
+                Behavior on opacity {
+                    enabled: cell.animateEntrance
+                    NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeEnter }
+                }
                 transform: Translate {
                     y: cell.shown ? 0 : 14
-                    Behavior on y { NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeEnter } }
+                    Behavior on y {
+                        enabled: cell.animateEntrance
+                        NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeEnter }
+                    }
                 }
                 Timer {
                     id: cellDelay
@@ -482,6 +522,7 @@ Item {
                 Component.onCompleted: {
                     if (page.staggerBudget > 0) {
                         page.staggerBudget--
+                        cell.animateEntrance = true
                         cellDelay.interval = Math.min(index, Theme.staggerMax) * Theme.staggerStep
                         cellDelay.start()
                     } else {
