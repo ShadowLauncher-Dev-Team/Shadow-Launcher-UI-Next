@@ -1952,7 +1952,7 @@ static QVariantList scanInstalledVersionDetails(const QString& gameDirPath,
         int modCount = 0;
         QString modsDir = verPath + QStringLiteral("/mods");
         if (QDir(modsDir).exists()) {
-            QDirIterator modIt(modsDir, QStringList() << QStringLiteral("*.jar"), QDir::Files);
+            QDirIterator modIt(modsDir, LocalModManager::modFileFilters(), QDir::Files);
             while (modIt.hasNext()) { modIt.next(); modCount++; }
         }
         detail[QStringLiteral("modCount")] = modCount;

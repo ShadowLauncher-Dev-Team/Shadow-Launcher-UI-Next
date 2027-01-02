@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2025-2026 影 / Shadow / xiaole1173
 #include "launch_backend.h"
+#include "../core/local_mod_manager.h"
 #include "version_backend.h"
 #include "account_backend.h"
 #include "../core/launcher.h"
@@ -604,10 +605,11 @@ int LaunchBackend::countModsForVersion(const QString& versionId) const
     for (const QString& d : dirs) {
         QDir dir(d);
         if (dir.exists())
-            count += dir.entryInfoList({QStringLiteral("*.jar"),
-                                        QStringLiteral("*.zip"),
-                                        QStringLiteral("*.litemod")},
-                                       QDir::Files | QDir::NoDotAndDotDot).size();
+        {
+            QStringList filters = LocalModManager::modFileFilters();
+            filters << QStringLiteral("*.zip") << QStringLiteral("*.ZIP");
+            count += dir.entryInfoList(filters, QDir::Files | QDir::NoDotAndDotDot).size();
+        }
     }
     return count;
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2025-2026 影 / Shadow / xiaole1173
 #include "minecraft_folder_backend.h"
+#include "../core/local_mod_manager.h"
 
 #include <QDir>
 #include <QFileInfo>
@@ -107,7 +108,7 @@ int MinecraftFolderBackend::versionModsCount(const QString& versionId) const
     int count = 0;
     const QFileInfoList files = modsDir.entryInfoList(QDir::Files | QDir::NoDotAndDotDot);
     for (const QFileInfo& f : files) {
-        if (f.fileName().endsWith(QStringLiteral(".jar"), Qt::CaseInsensitive))
+        if (LocalModManager::isModFileName(f.fileName()))
             ++count;
     }
     return count;

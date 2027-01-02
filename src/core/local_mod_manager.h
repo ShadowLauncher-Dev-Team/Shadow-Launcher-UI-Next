@@ -4,6 +4,7 @@
 
 #include <QObject>
 #include <QString>
+#include <QStringList>
 #include <QVariantMap>
 #include <QVariantList>
 #include <QVector>
@@ -57,6 +58,13 @@ class LocalModManager : public QObject {
     Q_OBJECT
 public:
     explicit LocalModManager(QObject* parent = nullptr);
+
+    // ── 支持的 Mod 文件后缀（2026-01-02）──
+    // 以前整套只认 .jar：拖入 .litemod / .mod 能拷进 mods/，但扫描白名单里没有它们，
+    // 结果就是「装上了、列表里看不见、也没法启用/禁用」。三种后缀都是 zip 结构，
+    // parseJar() 本来就是按 zip 读字节、不看扩展名，所以只要放开名单即可。
+    static QStringList modFileFilters();
+    static bool isModFileName(const QString& fileName);
 
     // Set the game directory base (e.g. ".minecraft")
     void setGameDir(const QString& dir);

@@ -89,10 +89,7 @@ QVariantList LocalModManager::scanMods(const QString& versionId)
         QDir modDir(d);
         if (!modDir.exists()) continue;
 
-        const QFileInfoList files = modDir.entryInfoList(
-            {QStringLiteral("*.jar"), QStringLiteral("*.JAR"),
-             QStringLiteral("*.jar.disabled"), QStringLiteral("*.JAR.disabled")},
-            QDir::Files, QDir::Name);
+        const QFileInfoList files = modDir.entryInfoList(modFileFilters(), QDir::Files, QDir::Name);
         for (const QFileInfo& fi : files) {
             // 禁用态（*.jar.disabled）：仍用真实路径解析 JAR 内容（.disabled 只是标志，
             // 文件本身还是 zip 可读），fileName 保留真实名 + enabled=false（2026-08-08 修复）
@@ -124,8 +121,9 @@ bool LocalModManager::importMod(const QString& filePath, const QString& versionI
 {
     QFileInfo fi(filePath);
     qCInfo(logMgr) << QStringLiteral("[本地Mod] 开始导入 源=%1 版本=%2").arg(filePath, versionId);
-    if (!fi.exists() || !fi.suffix().compare(QStringLiteral("jar"), Qt::CaseInsensitive) == 0) {
-        emit importFinished(fi.fileName(), false, QStringLiteral("不是有效的 Mod JAR 文件"));
+    if (!fi.exists() || !isModFileName(fi.fileName())) {
+        emit importFinished(fi.fileName(), false,
+                            QStringLiteral("不是支持的 Mod 文件（.jar / .litemod / .mod）"));
         return false;
     }
 
@@ -144,7 +142,8 @@ bool LocalModManager::importMod(const QString& filePath, const QString& versionI
         QString base = fi.completeBaseName();
         QString candidate;
         do {
-            candidate = dstDir + QStringLiteral("/") + base + QStringLiteral(" (%1).jar").arg(c);
+            candidate = dstDir + QStringLiteral("/") + base + QStringLiteral(" (%1).").arg(c)
+                      + fi.suffix();
             ++c;
         } while (QFile::exists(candidate) || QFile::exists(candidate + QStringLiteral(".disabled")));
         dstPath = candidate;
@@ -202,6 +201,32 @@ bool LocalModManager::deleteMod(const QString& fileName, const QString& versionI
     return false;
 }
 
+QStringList LocalModManager::modFileFilters()
+{
+    static const QStringList suffixes = {QStringLiteral("jar"), QStringLiteral("litemod"),
+                                         QStringLiteral("mod")};
+    QStringList out;
+    for (const QString& s : suffixes) {
+        const QString upper = s.toUpper();
+        out << QStringLiteral("*.") + s
+            << QStringLiteral("*.") + upper
+            << QStringLiteral("*.") + s + QStringLiteral(".disabled")
+            << QStringLiteral("*.") + upper + QStringLiteral(".disabled");
+    }
+    return out;
+}
+
+bool LocalModManager::isModFileName(const QString& fileName)
+{
+    QString n = fileName;
+    if (n.endsWith(QStringLiteral(".disabled"), Qt::CaseInsensitive)) n.chop(9);
+    const int dot = n.lastIndexOf(QLatin1Char('.'));
+    if (dot <= 0) return false;
+    const QString suffix = n.mid(dot + 1).toLower();
+    return suffix == QStringLiteral("jar") || suffix == QStringLiteral("litemod")
+        || suffix == QStringLiteral("mod");
+}
+
 bool LocalModManager::setModEnabled(const QString& fileName, const QString& versionId, bool enabled)
 {
     QString dir = modsDir(versionId);
@@ -247,11 +272,8 @@ int LocalModManager::setAllModsEnabled(const QString& versionId, bool enabled)
     const QFileInfoList entries = d.entryInfoList(QDir::Files | QDir::NoDotAndDotDot, QDir::Name);
     for (const QFileInfo& fi : entries) {
         const QString name = fi.fileName();
-        const bool isJar = name.endsWith(QStringLiteral(".jar"), Qt::CaseInsensitive);
-        const bool isJarDisabled = name.endsWith(QStringLiteral(".jar.disabled"), Qt::CaseInsensitive);
-        if (!isJar && !isJarDisabled) continue;   // 只处理 jar / jar.disabled，跳过其他文件
-
-        const bool isDisabled = isJarDisabled;
+        if (!isModFileName(name)) continue;   // 只处理 Mod（jar / litemod / mod，含 *.disabled）
+        const bool isDisabled = name.endsWith(QStringLiteral(".disabled"), Qt::CaseInsensitive);
         if (enabled == !isDisabled) continue;     // 已是目标状态
 
         QString newPath;
