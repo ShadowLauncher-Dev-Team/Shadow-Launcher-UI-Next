@@ -76,8 +76,6 @@ Item {
     property int modInstallIndex: -1
     property int modMatchId: 0
     property bool modMatchBusy: false
-    property var validatingTarget: null
-    property string modMatchError: ""
     readonly property bool modInstanceMatchingEnabled: !page.b || !page.b.settings()
         || page.b.settings().modInstanceMatchingEnabled
     property string modpackInstallName: ""
@@ -729,10 +727,8 @@ Item {
         page.modMatchId++
         page.modMatchBusy = false
         page.pendingModInstall = null
-        page.validatingTarget = null
         page.modInstallTargets = []
         page.modInstallIndex = -1
-        page.modMatchError = ""
         if (modInstallPopup && modInstallPopup.visible) modInstallPopup.close()
     }
 
@@ -749,7 +745,6 @@ Item {
         if (includeDeps && page.depsLoading) { page.status = qsTr("前置还在解析，请稍候"); return }
         page.pendingModInstall = { url: v.url, game: page.selGame, loader: page.selLoader,
                                    includeDeps: includeDeps }
-        page.modMatchError = ""
         page.modInstallTargets = []
         page.modInstallIndex = -1
         page.modMatchBusy = true
@@ -774,20 +769,6 @@ Item {
             page.cancelModInstall()
             return
         }
-        if (page.validatingTarget) {
-            var selected = page.validatingTarget
-            page.validatingTarget = null
-            for (var i = 0; i < targets.length; ++i) {
-                var target = targets[i]
-                if (target.id === selected.id && target.installDir === selected.installDir) {
-                    var includeDeps = page.pendingModInstall.includeDeps
-                    page.cancelModInstall()
-                    page.installToModsDir(target, includeDeps)
-                    return
-                }
-            }
-            page.modMatchError = qsTr("所选实例已失效，请重新选择或另存为。")
-        }
         page.modInstallTargets = targets || []
         page.modInstallIndex = -1
         if (targetSelect) targetSelect.currentIndex = -1
@@ -797,10 +778,10 @@ Item {
     function confirmModInstall() {
         if (!page.pendingModInstall || page.modMatchBusy
                 || page.modInstallIndex < 0 || page.modInstallIndex >= page.modInstallTargets.length) return
-        // 确认前再次核对磁盘和活动目录，不能把选择时有效、现已删除或改变的实例当目标。
-        page.validatingTarget = page.modInstallTargets[page.modInstallIndex]
-        page.modMatchBusy = true
-        page.requestInstallTargets()
+        var target = page.modInstallTargets[page.modInstallIndex]
+        var includeDeps = page.pendingModInstall.includeDeps
+        page.cancelModInstall()
+        page.installToModsDir(target, includeDeps)
     }
 
     function saveModAs() {
@@ -1338,9 +1319,7 @@ Item {
             Text {
                 width: parent.width - 36
                 height: 32
-                text: page.modMatchBusy
-                    ? (page.validatingTarget ? qsTr("正在核对所选实例…") : qsTr("正在筛选匹配的实例…"))
-                    : page.modMatchError.length > 0 ? page.modMatchError
+                text: page.modMatchBusy ? qsTr("正在筛选匹配的实例…")
                     : page.modInstallTargets.length > 0 ? qsTr("找到 %1 个匹配实例，请选择安装目标。").arg(page.modInstallTargets.length)
                     : qsTr("没有找到完整且匹配的实例，可以选择另存为。")
                 color: Theme.fg2
