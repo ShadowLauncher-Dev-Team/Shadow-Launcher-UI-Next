@@ -96,8 +96,8 @@ Item {
                 SetRow {
                     width: parent.width
                     divider: false
-                    label: qsTr("Mod 实例匹配")
-                    desc: qsTr("下载 Mod 时筛选兼容的已安装实例，选择目标实例或另存为。关闭后直接另存为。")
+                    label: qsTr("资源实例匹配")
+                    desc: qsTr("下载 Mod、光影和资源包时筛选已安装实例，选择目标实例或另存为。关闭后直接另存为。")
                     SSwitch {
                         checked: pane.s ? pane.s.modInstanceMatchingEnabled : true
                         onToggled: (c) => { if (pane.s) pane.s.modInstanceMatchingEnabled = c }

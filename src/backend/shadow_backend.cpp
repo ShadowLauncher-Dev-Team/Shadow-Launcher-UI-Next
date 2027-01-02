@@ -2092,12 +2092,29 @@ static bool completeModInstance(const QString& root, const QString& instanceId,
 
 void ShadowBackend::requestModInstallTargets(int requestId, const QString& mcVersion, const QString& loader)
 {
+    requestResourceInstallTargets(requestId, mcVersion, loader, QStringLiteral("mod"));
+}
+
+void ShadowBackend::requestPackInstallTargets(int requestId, const QString& mcVersion, const QString& kind)
+{
+    if (kind != QStringLiteral("shader") && kind != QStringLiteral("resourcepack")) {
+        emit modInstallTargetsReady(requestId, {});
+        return;
+    }
+    requestResourceInstallTargets(requestId, mcVersion, {}, kind);
+}
+
+void ShadowBackend::requestResourceInstallTargets(int requestId, const QString& mcVersion,
+                                                   const QString& loader, const QString& kind)
+{
+    const QString folder = kind == QStringLiteral("shader") ? QStringLiteral("shaderpacks")
+        : kind == QStringLiteral("resourcepack") ? QStringLiteral("resourcepacks") : QStringLiteral("mods");
     const QString root = m_app->gameDir();
     const auto cached = m_version->cachedMcVersions();
     const QString vanillaLabel = tr("原版");
     const QString want = loader.trimmed().toLower();
     auto* watcher = new QFutureWatcher<QVariantList>(this);
-    connect(watcher, &QFutureWatcher<QVariantList>::finished, this, [this, watcher, requestId, root]() {
+    connect(watcher, &QFutureWatcher<QVariantList>::finished, this, [this, watcher, requestId, root, folder]() {
         const auto matches = watcher->result();
         watcher->deleteLater();
         QVariantList targets;
@@ -2121,16 +2138,18 @@ void ShadowBackend::requestModInstallTargets(int requestId, const QString& mcVer
                 if (installing.contains(id)) continue;
                 if (!QFileInfo(target.value(QStringLiteral("jsonPath")).toString()).isFile()) continue;
                 const QString gameDir = m_settings->getVersionGameDir(id);
-                const QFileInfo mods(QDir(gameDir).filePath(QStringLiteral("mods")));
-                if (gameDir.isEmpty() || !QFileInfo(gameDir).isDir() || (mods.exists() && !mods.isDir())) continue;
+                const QFileInfo destination(QDir(gameDir).filePath(folder));
+                if (gameDir.isEmpty() || !QFileInfo(gameDir).isDir() || (destination.exists() && !destination.isDir())) continue;
                 target.insert(QStringLiteral("gameDir"), gameDir);
-                target.insert(QStringLiteral("modsDir"), mods.absoluteFilePath());
+                target.insert(QStringLiteral("installDir"), destination.absoluteFilePath());
+                if (folder == QStringLiteral("mods"))
+                    target.insert(QStringLiteral("modsDir"), destination.absoluteFilePath());
                 targets.append(target);
             }
         }
         emit modInstallTargetsReady(requestId, targets);
     });
-    watcher->setFuture(QtConcurrent::run([root, cached, vanillaLabel, mcVersion, want]() {
+    watcher->setFuture(QtConcurrent::run([root, cached, vanillaLabel, mcVersion, want, kind]() {
         QVariantList matches;
         if (root.isEmpty() || mcVersion.isEmpty()) return matches;
         const auto details = scanInstalledVersionDetails(root, cached, vanillaLabel);
@@ -2145,7 +2164,8 @@ void ShadowBackend::requestModInstallTargets(int requestId, const QString& mcVer
             if (detail.value(QStringLiteral("mcVersion")).toString() != mcVersion) continue;
             const QString loaderType = detail.value(QStringLiteral("loaderType")).toString();
             const bool vanilla = loaderType == vanillaLabel || loaderType.isEmpty();
-            if (want.isEmpty() ? !vanilla : (loaderType.toLower() != want || !detail.value(QStringLiteral("loaderFromMetadata")).toBool())) continue;
+            if (kind == QStringLiteral("mod")
+                && (want.isEmpty() ? !vanilla : (loaderType.toLower() != want || !detail.value(QStringLiteral("loaderFromMetadata")).toBool()))) continue;
             if (!completeModInstance(root, detail.value(QStringLiteral("id")).toString(), parentDirectories, assetsChecked, vanilla)) continue;
             matches.append(detail);
         }

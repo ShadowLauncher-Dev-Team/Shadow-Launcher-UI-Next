@@ -370,7 +370,9 @@ Item {
         requested[gv] = true
         page.requestedCfGames = requested
         page.loadingVersions = true
-        page.b.fetchModVersionsCf(page.slug, gv)
+        if (page.kind === "shader") page.b.fetchShaderVersionsCf(page.slug, gv)
+        else if (page.kind === "resourcepack") page.b.fetchResourcepackVersionsCf(page.slug, gv)
+        else page.b.fetchModVersionsCf(page.slug, gv)
     }
 
     function refreshLoaders() {
@@ -399,7 +401,8 @@ Item {
         page.deps = []
         page.depChecked = {}
         if (!page.b) return
-        if (page.kind === "modpack" || page.kind === "datapack") {
+        if (page.kind === "modpack" || page.kind === "datapack"
+                || page.kind === "shader" || page.kind === "resourcepack") {
             // 整合包由导入器解析；数据包下载仅保存所选文件，不能把模组前置混入存档目录。
             page.depsLoading = false
             return
@@ -586,7 +589,8 @@ Item {
         page.targetDir = ""          // 单文件：仍然走"另存为"
         var v = page.currentFile
         if (!v || v.url.length === 0) { page.status = qsTr("该组合没有可下载文件"); return }
-        page.pushJob(v.url, v.filename, v.size, v.sha1, v.version)
+        var filename = v.filename || ((page.kind === "shader" || page.kind === "resourcepack") ? page.slug + ".zip" : "")
+        page.pushJob(v.url, filename, v.size, v.sha1, v.version)
     }
 
     // 本次要下载的全部条目（主文件 + 勾选的前置）。url 为空表示元数据还没解析出来。
@@ -676,11 +680,12 @@ Item {
         var v = page.currentFile
         if (v && v.url.length > 0)
             jobs.push({ versionId: "", label: v.version || "", depType: "required",
-                        url: v.url, filename: v.filename || (page.kind === "datapack" ? page.slug + ".zip" : page.kind === "modpack"
+                        url: v.url, filename: v.filename || ((page.kind === "datapack" || page.kind === "shader" || page.kind === "resourcepack") ? page.slug + ".zip" : page.kind === "modpack"
                             ? page.slug + (page.isCfProject ? ".zip" : ".mrpack")
                             : page.depFallbackName({ slug: page.slug, version_number: v.version })),
                         size: v.size || 0, sha1: v.sha1 || "" })
-        if (page.kind === "modpack" || page.kind === "datapack") return jobs
+        if (page.kind === "modpack" || page.kind === "datapack"
+                || page.kind === "shader" || page.kind === "resourcepack") return jobs
         for (var i = 0; i < page.deps.length; ++i) {
             var d = page.deps[i]
             if (d.manualOnly === true) continue     // CF 前置没有文件信息，只是提示
@@ -751,7 +756,14 @@ Item {
         if (targetSelect) targetSelect.currentIndex = -1
         // 弹窗立即打开，筛选进度显示在弹窗里；详情页不再出现筛选状态。
         if (!modInstallPopup.visible) modInstallPopup.open()
-        page.b.requestModInstallTargets(++page.modMatchId, page.selGame, page.selLoader)
+        page.requestInstallTargets()
+    }
+
+    function requestInstallTargets() {
+        if (page.kind === "shader" || page.kind === "resourcepack")
+            page.b.requestPackInstallTargets(++page.modMatchId, page.pendingModInstall.game, page.kind)
+        else
+            page.b.requestModInstallTargets(++page.modMatchId, page.pendingModInstall.game, page.pendingModInstall.loader)
     }
 
     function acceptModInstallTargets(requestId, targets) {
@@ -767,7 +779,7 @@ Item {
             page.validatingTarget = null
             for (var i = 0; i < targets.length; ++i) {
                 var target = targets[i]
-                if (target.id === selected.id && target.modsDir === selected.modsDir) {
+                if (target.id === selected.id && target.installDir === selected.installDir) {
                     var includeDeps = page.pendingModInstall.includeDeps
                     page.cancelModInstall()
                     page.installToModsDir(target, includeDeps)
@@ -788,7 +800,7 @@ Item {
         // 确认前再次核对磁盘和活动目录，不能把选择时有效、现已删除或改变的实例当目标。
         page.validatingTarget = page.modInstallTargets[page.modInstallIndex]
         page.modMatchBusy = true
-        page.b.requestModInstallTargets(++page.modMatchId, page.pendingModInstall.game, page.pendingModInstall.loader)
+        page.requestInstallTargets()
     }
 
     function saveModAs() {
@@ -816,7 +828,7 @@ Item {
         page.planJobs = jobs
         page.planTotal = jobs.length
         page.batchMode = true
-        page.targetDir = target.modsDir
+        page.targetDir = target.installDir
         page.lastDir = target.gameDir
         page.status = qsTr("正在安装到 %1").arg(page.targetLabel(target))
         page.startPlan()
@@ -1261,7 +1273,8 @@ Item {
             spacing: 12
 
             Text {
-                text: qsTr("要安装此 Mod 吗？")
+                text: page.kind === "shader" ? qsTr("要安装此光影吗？")
+                      : page.kind === "resourcepack" ? qsTr("要安装此资源包吗？") : qsTr("要安装此 Mod 吗？")
                 color: Theme.fg
                 font.family: Theme.fontFamily
                 font.pixelSize: 14
@@ -1355,7 +1368,7 @@ Item {
                 // 固定占位：选中实例后显示路径不能让弹窗高度变化，否则居中弹窗会跳动。
                 height: 30
                 text: page.modInstallIndex >= 0 && page.modInstallIndex < page.modInstallTargets.length
-                      ? qsTr("保存到 %1").arg(page.modInstallTargets[page.modInstallIndex].modsDir) : ""
+                      ? qsTr("保存到 %1").arg(page.modInstallTargets[page.modInstallIndex].installDir) : ""
                 color: Theme.fg3
                 font.family: Theme.fontFamily
                 font.pixelSize: 11
@@ -1659,10 +1672,11 @@ Item {
                     anchors.top: parent.top; anchors.topMargin: 88
                     implicitHeight: 38
                     text: page.kind === "modpack" ? qsTr("安装整合包")
+                          : (page.kind === "shader" || page.kind === "resourcepack") ? qsTr("安装")
                           : page.reqCount > 0 ? qsTr("下载 %1 个文件").arg(page.reqCount + 1) : qsTr("下载")
                     enabled: page.currentFile !== null && !page.modMatchBusy && (page.kind !== "modpack" || (page.b && !page.b.modpackBusy))
-                    // MCQMH: Mod 先弹安装确认（说清装到哪个实例），其余类型保持原流程
-                    onClicked: page.kind === "mod" ? page.requestModInstall(true) : page.installAll()
+                    onClicked: page.kind === "mod" ? page.requestModInstall(true)
+                               : (page.kind === "shader" || page.kind === "resourcepack") ? page.requestModInstall(false) : page.installAll()
                 }
                 SButton {
                     visible: page.kind === "modpack"
@@ -1930,7 +1944,8 @@ Item {
                     text: qsTr("下载")
                     visible: page.versionsError.length === 0
                     enabled: page.currentFile !== null && !page.modMatchBusy
-                    onClicked: page.kind === "mod" ? page.requestModInstall(false) : page.installLatest()
+                    onClicked: (page.kind === "mod" || page.kind === "shader" || page.kind === "resourcepack")
+                               ? page.requestModInstall(false) : page.installLatest()
                 }
                 // 重试：复用 loadVersions（会清空 versions/versionsError 并重新发起请求）
                 Rectangle {
