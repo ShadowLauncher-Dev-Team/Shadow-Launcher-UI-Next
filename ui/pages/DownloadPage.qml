@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Window
 import QtQuick.Layouts
 import ShadowLauncher.Next
@@ -882,6 +883,7 @@ Item {
         // 版本卡列表
         ListView {
             id: vlist
+            ScrollBar.vertical: SScrollBar {}
             visible: page.tab === 0
             transform: Translate { id: listShift; y: 0 }
             anchors.top: latestSlot.bottom
@@ -1028,6 +1030,7 @@ Item {
 
         Flickable {
             id: cfgFlick
+            ScrollBar.vertical: SScrollBar {}
             anchors.left: parent.left
             anchors.right: parent.right
             anchors.top: parent.top

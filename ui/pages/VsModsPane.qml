@@ -193,6 +193,7 @@ Item {
         // ListView 只实例化可见行 + cacheBuffer，reuseItems 让滚动时复用而不是重建。
         ListView {
             id: modList
+            ScrollBar.vertical: SScrollBar {}
             width: parent.width
             height: Math.max(0, parent.height - toolbar.height - 12)
             clip: true

@@ -28,6 +28,15 @@ Item {
     id: root
 
     property bool active: true
+    // 页内拖拽（收藏卡片拖到别的收藏夹）不归这里管：拖的是「界面里的一张卡」，
+    // 不是文件。不摘出去的话整页会被「这里不接受这种文件」的红遮罩盖住，
+    // 看着像整页都在拒绝，而且页内 DropArea 也被压住看不见高亮。
+    property bool ignoreInAppDrag: false
+    // 这一次拖拽本身是不是页内卡片（Drag.source 上带 isFavCardDrag）。
+    // 光靠上面的状态位会有一个时序缝：拖拽刚成立时遮罩可能先收到 Entered，
+    // 那时上层还没来得及把 ignoreInAppDrag 置上，所以还要按来源再判一道。
+    property bool suppressed: false
+    function inAppDrag(d) { return !!(d && d.source && d.source.isFavCardDrag) }
     // 仅供视觉验收（--ui-drop-hint）：拖动无法脚本模拟，但遮罩长什么样可以。
     property bool forceShow: false
     // 允许的扩展名（小写，含点）；空数组表示不限制
@@ -39,6 +48,10 @@ Item {
     // 不可接受时的提示
     property string rejectTitle: qsTr("这里不接受这种文件")
     property string rejectBody: ""
+    // 当前这次拖拽带了哪些扩展名（小写、含点），如 [".jar",".zip"]。
+    // 上层据此决定遮罩说「松开以导入整合包」还是「松开以识别Mod」——
+    // 同一个遮罩在不同文件上做的事不一样，文案不能写死。
+    property var dragExts: []
     // 提示文案
     property string hintTitle: qsTr("松开以导入")
     property string hintBody: ""
@@ -61,6 +74,15 @@ Item {
         return (q < 0 ? s.substring(i) : s.substring(i, q)).toLowerCase()
     }
 
+    function syncExts(urls) {
+        var out = []
+        for (var i = 0; i < urls.length; ++i) {
+            var e = root.extOf(urls[i])
+            if (e.length > 0 && out.indexOf(e) < 0) out.push(e)
+        }
+        root.dragExts = out
+    }
+
     function filterUrls(list) {
         var out = []
         for (var i = 0; i < list.length; ++i) {
@@ -74,21 +96,30 @@ Item {
     DropArea {
         id: dropOverlay
         anchors.fill: parent
-        enabled: root.active
+        enabled: root.active && !root.ignoreInAppDrag
 
         // 拖动经过时就要给出"能不能放"的信号。等到松手才说不行，
         // 等于让用户白拖一次；遮罩还写着「松开以导入」更是误导。
         onEntered: (drag) => {
+            root.suppressed = root.ignoreInAppDrag || root.inAppDrag(drag)
+            if (root.suppressed) return
+            root.syncExts(drag.urls)
             var ok = root.filterUrls(drag.urls)
             // 自定义 scheme 的拖拽（authlib-injector:...）urls 为空、内容在 text 里
             var hasText = drag.hasText && String(drag.text).length > 0
             root.dropAllowed = (ok.length > 0) || hasText
             if (!root.dropAllowed) drag.accept(Qt.IgnoreAction)  // 光标变"禁止"
         }
-        onExited: root.dropAllowed = false
+        onExited: {
+            root.dropAllowed = false
+            root.dragExts = []
+            root.suppressed = false
+        }
         onPositionChanged: (drag) => {
+            if (root.ignoreInAppDrag || root.inAppDrag(drag)) { root.suppressed = true; return }
             // 有些来源在 entered 时还没把 text/urls 填好，这里补一次判定
             if (!root.dropAllowed) {
+                root.syncExts(drag.urls)
                 var ok2 = root.filterUrls(drag.urls)
                 var hasText2 = drag.hasText && String(drag.text).length > 0
                 if (ok2.length > 0 || hasText2) {
@@ -98,6 +129,8 @@ Item {
             }
         }
         onDropped: (drop) => {
+            if (root.suppressed || root.ignoreInAppDrag || root.inAppDrag(drop)) return
+            root.syncExts(drop.urls)
             var urls = root.filterUrls(drop.urls)
             // 自定义 scheme 的拖拽（典型：authlib-injector:yggdrasil-server:https%3A...）
             // 系统不把它当文件，urls 是空的，内容只在 text 里。
@@ -115,7 +148,7 @@ Item {
             // 遮罩只在拖拽经过时出现：
             //   · 不用 root.visible 控制（会让 DropArea 收不到事件）
             //   · 也不用不透明底色（会盖死页面）
-            visible: dropOverlay.containsDrag || root.forceShow
+            visible: (dropOverlay.containsDrag && !root.ignoreInAppDrag && !root.suppressed) || root.forceShow
             color: Theme.scrim
             opacity: 0.88
 

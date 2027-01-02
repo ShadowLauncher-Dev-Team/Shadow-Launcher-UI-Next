@@ -106,7 +106,7 @@ Item {
             model: panel.requiredItems
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: SScrollBar {}
             delegate: Rectangle {
                 required property var modelData
                 width: ListView.view.width - 8
@@ -147,7 +147,7 @@ Item {
             model: panel.optionalItems
             clip: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: SScrollBar {}
             delegate: CheckBox {
                 id: row
                 required property var modelData

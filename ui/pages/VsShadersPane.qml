@@ -143,6 +143,7 @@ Item {
         // 同 Mod / 资源包页：ListView 虚拟化，避免一次性实例化所有光影包行
         ListView {
             id: spList
+            ScrollBar.vertical: SScrollBar {}
             width: parent.width
             height: parent.height - 48
             clip: true

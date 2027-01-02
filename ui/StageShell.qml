@@ -174,6 +174,30 @@ Item {
     }
     // 版本设置页当前所在分区（mods / shaders / packs / saves / ...），由 settingsPage 同步
     property string settingsPane: ""
+
+    // ── 主页（启动页）判定 + 主页拖 Mod 安装（MCQMH 2026-01-02）──
+    // 主页 = 没有任何整页浮层盖着。只有在这里，拖进来的 Mod 才走「先识别、再问装哪个实例」。
+    // Mod 管理页仍然保持原来的「直接导入到当前实例」，那条路不能动 —— 那里用户已经选好实例了。
+    readonly property bool landingPage: !(root.settingsOpen || root.prefsOpen || root.versionsOpen
+                                          || root.resDetailOpen || root.accountOpen || root.favoritesOpen)
+    // Mod 的后缀不止 .jar（Forge/NeoForge 都是 jar，另有 .litemod，社区里还有 .mod）。
+    // 这里只用于「遮罩文案怎么说话」和「粗筛放不放行」，真伪一律由后端开包判定。
+    readonly property var modExts: [".jar", ".litemod", ".mod"]
+    readonly property bool dropHasModExt: {
+        var e = dropZone.dragExts || []
+        for (var i = 0; i < e.length; ++i)
+            if (root.modExts.indexOf(String(e[i]).toLowerCase()) >= 0) return true
+        return false
+    }
+    // 已识别待确认的 Mod（拖入后先攒着，等用户在弹窗里点了「安装」才落盘）
+    property var dropModsChecked: []
+    property var dropScanUrls: []
+    property var dropKinds: []
+    // 落盘进度（串行，一次一个文件）
+    property int dropInstallIndex: -1
+    property string dropInstallVersion: ""
+    property string dropInstallStamp: ""
+    property int dropInstalledOk: 0
     // 拖入能否落到"当前上下文"：Mod 只在 Mod 管理页、光影只在光影页、资源包只在资源包页
     function dropContextAccepts(kind) {
         if (!root.settingsOpen) return false
@@ -198,6 +222,9 @@ Item {
             if (k === "packs") return qsTr("松开以导入资源包")
             if (k === "saves") return qsTr("松开以导入存档")
         }
+        // 主页（MCQMH 2026-01-02）：拖的是 Mod 就当场说清接下来发生的是「识别」而不是「导入」——
+        // 识别要先弹窗确认装到哪个实例，直接写「导入」会让人以为已经装了。
+        if (root.landingPage && root.dropHasModExt) return qsTr("松开以识别Mod")
         return qsTr("松开以导入整合包")
     }
     readonly property string dropHintBody: {
@@ -210,7 +237,9 @@ Item {
             if (k === "packs") return qsTr("接收 .zip 格式的资源包")
             if (k === "saves") return qsTr("本页暂不支持拖动导入存档")
         }
-        return qsTr("整合包（.zip / .mrpack）在任何页面都能导；Mod / 资源包 / 光影包 / 存档要先进对应页面")
+        // 主页（MCQMH 2026-01-02 起）：Mod 可以在主页拖入，走「识别 → 选实例 → 装进下载列表」，
+        // 属于实验性；资源包 / 光影包 / 存档仍然必须先进对应页面。
+        return qsTr("导入整合包（.zip/.mrpack）或者Mod（实验性）。资源包 / 光影包 / 存档要先进对应页面")
     }
     // 拖动过程中同样按位置粗筛：在启动页拖 .jar 就该当场变禁止，而不是等松手才说"去 Mod 管理页"
     readonly property var dropAcceptExts: {
@@ -222,7 +251,7 @@ Item {
             if (k === "packs") return [".zip", ".mrpack"]
             if (k === "saves") return [".zip"]
         }
-        return [".zip", ".mrpack"]
+        return [".zip", ".mrpack", ".jar", ".litemod", ".mod"]
     }
     readonly property string dropRejectBody: qsTr("当前位置不能导入这种文件。整合包可在任何页面拖入；其余内容请先进入对应页面")
 
@@ -264,8 +293,154 @@ Item {
         return s
     }
 
+    // ── 主页拖入 Mod：识别 → 选实例 → 装进下载列表（MCQMH 2026-01-02）──────────
+    // 流程钉死在这里：松手立刻说一句「正在检查」，然后才去开包读元数据。
+    // 顺序不能反 —— 先解包再弹 toast，大文件会让界面在没有任何提示的情况下僵住。
+    Timer {
+        id: dropScanTimer
+        interval: 40
+        repeat: false
+        onTriggered: root.scanDroppedMods()
+    }
+
+    // 逐个落盘（每个文件一张任务卡）。串行是为了让下载列表里的顺序跟拖入顺序一致，
+    // 也避免几十个 jar 同时复制把磁盘打满。
+    Timer {
+        id: dropInstallTimer
+        interval: 260
+        repeat: false
+        onTriggered: root.installNextDroppedMod()
+    }
+
+    function beginDropMods(urls, kinds) {
+        if (!root.b) return
+        root.dropScanUrls = urls.slice(0)
+        root.dropKinds = kinds.slice(0)
+        toastHost.show(qsTr("正在检查拖入文件…"), 1600)
+        dropScanTimer.restart()
+    }
+
+    function scanDroppedMods() {
+        if (!root.b) return
+        var urls = root.dropScanUrls || []
+        var kinds = root.dropKinds || []
+        var mods = []
+        var modpackSkipped = 0
+        for (var i = 0; i < urls.length; ++i) {
+            var kind = String(kinds[i] || "")
+            if (kind === "mod") {
+                var path = root.localizeDropPath(urls[i])
+                var meta = root.b.inspectModFile(path)
+                if (meta && meta.ok) mods.push(meta)
+                continue
+            }
+            // 这一批是「装 Mod」，夹进来的整合包不抢着导：提示一句、跳过，剩下的一概不理。
+            if (kind === "modpack") modpackSkipped++
+        }
+        if (modpackSkipped > 0) toastHost.show(qsTr("稍后再拖资源包~"), 3000)
+        root.dropModsChecked = mods
+        if (mods.length === 0) {
+            if (modpackSkipped === 0) toastHost.show(qsTr("没有识别到可安装的 Mod"), 3000, "error")
+            return
+        }
+        var insts = root.landingInstances()
+        if (insts.length === 0) {
+            toastHost.show(qsTr("还没有可安装的实例，请先在版本页创建一个"), 4000, "error")
+            return
+        }
+        var defaultIndex = 0
+        for (var j = 0; j < insts.length; ++j)
+            if (insts[j].id === root.dropVersionId) { defaultIndex = j; break }
+        modDropDialog.openWith(mods, insts, defaultIndex)
+    }
+
+    // 与收藏页同一套口径：只列当前实例文件夹里的实例（versionDetails 是本地扫描结果，
+    // versionList 是完整在线清单，拿它当安装目标会列出一堆从没装过的版本）。
+    function landingInstances() {
+        var out = []
+        if (!root.b) return out
+        var list = root.b.versionDetails || []
+        for (var i = 0; i < list.length; ++i) {
+            var v = list[i] || {}
+            var id = String(v.id || "")
+            if (id.length === 0) continue
+            var gd = String(root.b.getVersionGameDir(id) || "").replace(/[\\/]+$/, "")
+            if (gd.length === 0) continue
+            var mc = String(v.mcVersion || "")
+            var lt = String(v.loaderType || "")
+            var label = id
+            var tail = []
+            if (mc.length > 0) tail.push(mc)
+            if (lt.length > 0) tail.push(lt)
+            if (tail.length > 0) label = id + " · " + tail.join(" / ")
+            out.push({ id: id, label: label, mcVersion: mc, loaderType: lt })
+        }
+        if (out.length === 0) {
+            var ids = root.b.installedVersions || []
+            for (var j = 0; j < ids.length; ++j) {
+                var vid = String(ids[j] || "")
+                if (vid.length === 0) continue
+                if (String(root.b.getVersionGameDir(vid) || "").length === 0) continue
+                out.push({ id: vid, label: vid, mcVersion: "", loaderType: "" })
+            }
+        }
+        return out
+    }
+
+    function startDropModInstall(versionId) {
+        if (!root.b) return
+        root.dropInstallVersion = versionId
+        root.dropInstallIndex = 0
+        root.dropInstalledOk = 0
+        root.dropInstallStamp = String(Date.now())
+        dropInstallTimer.restart()
+    }
+
+    function installNextDroppedMod() {
+        var queue = root.dropModsChecked || []
+        if (root.dropInstallIndex >= queue.length) {
+            root.dropInstallIndex = -1
+            if (root.dropInstalledOk > 0)
+                toastHost.show(qsTr("已安装 %1 个 Mod").arg(root.dropInstalledOk), 2600, "success")
+            return
+        }
+        var m = queue[root.dropInstallIndex]
+        // 走 VersionBackend 的 resource-card 通道：iid 以 mod: 开头才会被后端与下载页
+        // 当作「文件任务」自动退场（否则完成态卡片会永久占着下载列表）。
+        var cid = "mod:drop:" + root.dropInstallStamp + ":" + root.dropInstallIndex
+        root.b.addResourceCard(cid, m.fileName || m.name || "")
+        root.b.updateResourceCard(cid, 0.4, qsTr("正在写入 mods/"), 0)
+        var ok = root.b.importModFileOverwrite(String(m.path || ""), root.dropInstallVersion)
+        if (ok) {
+            root.dropInstalledOk++
+            root.b.completeResourceCard(cid)
+        } else {
+            root.b.failResourceCard(cid, qsTr("复制失败"))
+        }
+        root.dropInstallIndex++
+        dropInstallTimer.restart()
+    }
+
     function handleGlobalDrop(urls) {
         if (!root.b || !urls) return
+
+        // 主页（没有任何整页浮层）拖入含 Mod 的一批文件：整批交给「识别」流程。
+        // 只在主页这样 —— Mod 管理页必须保持「直接导入到当前实例」，那里用户已经选好了实例，
+        // 再弹一次窗问装哪儿纯属添乱。
+        if (root.landingPage) {
+            var preKinds = []
+            var hasMod = false
+            for (var n = 0; n < urls.length; ++n) {
+                var pk = String(root.b.classifyDroppedTarget(urls[n]))
+                preKinds.push(pk)
+                if (pk === "mod") hasMod = true
+            }
+            if (hasMod) {
+                root.beginDropMods(urls, preKinds)
+                return
+            }
+        }
+
         var doneCount = 0
         var errors = []          // 全部收集起来再决定怎么说，别只留最后一个
 
@@ -376,6 +551,7 @@ Item {
         if (root.versionsOpen)  { root.versionsOpen  = false; return true }
         if (root.resDetailOpen) { root.resDetailOpen = false; return true }
         if (root.accountOpen)   { root.accountOpen   = false; return true }
+        if (root.favoritesOpen) { root.favoritesOpen = false; sideBar.currentKey = "launch"; return true }
         return false
     }
     Keys.onEscapePressed: function(event) {
@@ -404,6 +580,7 @@ Item {
         root.downloadOpen = back === "download"
         root.progressOpen = back === "progress"
         root.experimentalOpen = back === "experimental"
+        root.favoritesOpen = back === "favorites"
     }
     property string settingsVersionId: ""
     property bool accountOpen: false
@@ -415,6 +592,8 @@ Item {
     // 下载进度：独立页面（不再借用 DownloadPage 的 mode=2 视图）
     property bool progressOpen: false
     property bool experimentalOpen: false
+    // MCQMH: 收藏页（侧栏常驻，页面自绘顶栏 + 收藏夹栏；「所有」二级页在页内自管）
+    property bool favoritesOpen: false
     // 联机：与下载页同一套宿主（侧栏常驻、页面自绘标题），不是全屏页
     property bool multiplayerOpen: false
     // 帮助文档：官网的 VitePress 站点。启动器不内嵌，直接开系统浏览器 ——
@@ -427,6 +606,16 @@ Item {
     // MCQMH: 隐藏使用指南入口 —— 同样只读后端这一个值
     readonly property bool helpHidden: (root.b && root.b.settings && root.b.settings())
                                       ? root.b.settings().helpHidden : false
+    // MCQMH: 收藏总开关（预览功能，默认关）。关着时：侧栏无入口、卡片无星标、详情页无收藏按钮
+    readonly property bool favoritesEnabled: (root.b && root.b.settings && root.b.settings())
+                                             ? !!root.b.settings().favoritesEnabled : false
+    // 开关被关掉时（在设置里关的）立刻退出收藏页，不留一个没有入口的页面
+    onFavoritesEnabledChanged: {
+        if (!root.favoritesEnabled && root.favoritesOpen) {
+            root.favoritesOpen = false
+            sideBar.currentKey = "launch"
+        }
+    }
     // 资源详情页（从资源库卡片打开）
     property bool resDetailOpen: false
     // 资源详情按"全屏独立页"处理：打开时侧栏收起、页面铺满整窗（与版本页/账户页同一套）
@@ -783,6 +972,8 @@ Item {
         hideSponsor: root.sponsorHidden
         // MCQMH: 收起侧栏里的使用指南项（用户隐藏了帮助文档入口时）
         hideHelp: root.helpHidden
+        // MCQMH: 收藏是预览功能，开关关着就不放这个入口
+        hideFavorites: !root.favoritesEnabled
         // MCQMH: 方框图标点击回调，切换折叠态
         onFoldToggled: root._setSideFolded(!root.sideFolded)
         hostWindow: root.hostWindow
@@ -792,6 +983,8 @@ Item {
             // key 是稳定标识（launch/download/multiplayer/settings/progress/help/sponsor），
             // 不是显示文案 —— 文案翻译后这些判断不能跟着变。
             if (key !== "help" && key !== "sponsor") root.experimentalOpen = key === "experimental"
+            // MCQMH: 除「收藏」外的任何导航都先收起收藏页 —— 各分支不必逐个处理
+            if (key !== "favorites") root.favoritesOpen = false
             if (key === "download") {
                 // 侧栏「下载」= 下载列表页：从配置态或独立进度页回来都先回到列表
                 downloadPage.resetToList()
@@ -817,6 +1010,15 @@ Item {
                 root.downloadOpen = false
                 root.progressOpen = false
                 root.multiplayerOpen = false
+            } else if (key === "favorites") {
+                // MCQMH: 收藏页（侧栏常驻）
+                root.prefsOpen = false
+                root.downloadOpen = false
+                root.progressOpen = false
+                root.multiplayerOpen = false
+                root.favoritesOpen = true
+                if (favoritesPage) favoritesPage.refreshOnShow()
+                sideBar.currentKey = "favorites"
             } else if (key === "settings") {
                 // 设置 = 全局默认值（独立全屏页）
                 // 记住进来之前停在哪一项（点「设置」时 currentKey 已经被 SideBar 改掉了，
@@ -1339,6 +1541,46 @@ Item {
         }
     }
 
+    // MCQMH: 收藏页（与联机页同一套宿主：侧栏常驻，页面自绘顶栏与收藏夹栏）
+    Item {
+        id: favoritesHost
+        anchors.left: sideBar.right
+        anchors.top: parent.top
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        visible: root.favoritesOpen && !root.fullOpen
+        clip: true
+        Rectangle { anchors.fill: parent; color: Theme.bg }
+        Item {
+            id: favoritesSurface
+            anchors.fill: parent
+            // 收起态就是出厂位置；打开时由 state 归位（与联机页同一套，不写离开过渡）
+            x: 24
+            scale: 0.988
+            states: State {
+                name: "shown"
+                when: root.favoritesOpen
+                PropertyChanges { target: favoritesSurface; x: 0; scale: 1 }
+            }
+            transitions: Transition {
+                to: "shown"
+                ParallelAnimation {
+                    NumberAnimation { target: favoritesSurface; property: "x"; duration: Theme.durPage; easing.type: Theme.easeEnter }
+                    NumberAnimation { target: favoritesSurface; property: "scale"; duration: Theme.durPage; easing.type: Theme.easeEnter }
+                }
+            }
+            FavoritesPage {
+                id: favoritesPage
+                anchors.fill: parent
+                toast: toastHost
+                onClose: {
+                    root.favoritesOpen = false
+                    sideBar.currentKey = "launch"
+                }
+            }
+        }
+    }
+
     // 实验性功能与下载进度同级，始终保留主侧栏，便于即时预览折叠效果。
     Item {
         id: experimentalHost
@@ -1364,14 +1606,24 @@ Item {
         anchors.fill: parent
     }
 
+    // 主页拖入 Mod 的确认弹窗（MCQMH 2026-01-02）。挂在这里而不是主页里，
+    // 是因为拖入接收器本来就只有一个，弹窗也得跟它同层，否则会被遮罩压住。
+    ModDropInstallDialog {
+        id: modDropDialog
+        onAccepted: (versionId) => root.startDropModInstall(versionId)
+    }
+
     // 全局拖入：挂在整个窗口上，任何页面拖入都能接住。
     // 之前只在版本页 / 资源页 / 账号页各挂一个，结果在版本设置的 Mod 管理页拖文件
     // 什么都接不到（那里没有接收器），用户看到的就是一个"复制"光标。
     // 类型判定一律交给后端看压缩包结构，页面不再各自猜。
     SDropZone {
+        id: dropZone
         anchors.fill: parent
         z: 800
         active: !crashDialog.opened && !crashDialog.closing
+        // 收藏页里拖卡片换收藏夹时，这个「拖入文件」遮罩必须让开（否则整页一片红说不接受）
+        ignoreInAppDrag: favoritesPage.dragActive
         // 这里只做**粗筛**：拖动过程中不可能去开压缩包（每移动一下解一个 zip 会卡死），
         // 所以按扩展名放过候选，真正的类型判定留给松手后的 classifyDroppedTarget。
         // 目的只有一个：拖 .png / .exe 这种明显不可能的东西进来时，当场就告诉用户不行，

@@ -186,6 +186,8 @@ void SettingsBackend::loadSettings()
     m_sponsorHidden = s.value(QStringLiteral("general/sponsorHidden"), false).toBool();
     // MCQMH: 隐藏侧栏「使用指南」入口
     m_helpHidden = s.value(QStringLiteral("general/helpHidden"), false).toBool();
+    // MCQMH: 收藏总开关（默认关，等于"预览功能未启用"）
+    m_favoritesEnabled = s.value(QStringLiteral("general/favoritesEnabled"), false).toBool();
     // MCQMH: 准备就绪时才显示
     m_showWhenReady = s.value(QStringLiteral("general/showWhenReady"), false).toBool();
     // MCQMH: 侧栏收缩
@@ -386,6 +388,7 @@ void SettingsBackend::saveSettings()
     s.setValue(QStringLiteral("general/sponsorHidden"), m_sponsorHidden);
     // MCQMH: 隐藏侧栏「使用指南」入口
     s.setValue(QStringLiteral("general/helpHidden"), m_helpHidden);
+    s.setValue(QStringLiteral("general/favoritesEnabled"), m_favoritesEnabled);
     // MCQMH: 准备就绪时才显示
     s.setValue(QStringLiteral("general/showWhenReady"), m_showWhenReady);
     // MCQMH: 侧栏收缩

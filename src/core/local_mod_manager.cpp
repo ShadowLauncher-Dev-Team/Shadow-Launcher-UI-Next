@@ -701,6 +701,136 @@ bool LocalModManager::deleteResourcePack(const QString& fileName, const QString&
     return QFile::remove(path);
 }
 
+
+// ── 拖入安装：先看文件（MCQMH 2026-01-02）─────────────────────────
+namespace {
+
+// 从 jar 里取「这个 Mod 要求哪些游戏版本」的原样字符串。
+// fabric.mod.json: depends.minecraft 是字符串或数组；
+// mods.toml / neoforge.mods.toml: [[dependencies.<modid>]] 里 modId="minecraft" 那条的 versionRange。
+// 不做区间解析 —— 上层只拿它做「明显对不上」的提示，解析错了反而会误报。
+QString readModMcHint(const QString& path)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return {};
+    const QByteArray data = f.readAll();
+    f.close();
+
+    QBuffer buf;
+    buf.setData(data);
+    if (!buf.open(QIODevice::ReadOnly)) return {};
+    QZipReader zip(&buf);
+    if (zip.status() != QZipReader::NoError) return {};
+
+    const QByteArray fabricJson = zip.fileData(QStringLiteral("fabric.mod.json"));
+    if (!fabricJson.isEmpty()) {
+        const QJsonObject root = QJsonDocument::fromJson(fabricJson).object();
+        const QJsonValue dep = root.value(QStringLiteral("depends")).toObject()
+                                   .value(QStringLiteral("minecraft"));
+        if (dep.isString()) return dep.toString();
+        if (dep.isArray()) {
+            QStringList out;
+            const QJsonArray arr = dep.toArray();
+            for (const QJsonValue& v : arr)
+                if (v.isString()) out << v.toString();
+            // 数组形式 = 「其中任意一个都行」，前端按 || 拆开判
+            return out.join(QStringLiteral(" || "));
+        }
+        return {};
+    }
+
+    QByteArray toml = zip.fileData(QStringLiteral("META-INF/neoforge.mods.toml"));
+    if (toml.isEmpty()) toml = zip.fileData(QStringLiteral("META-INF/mods.toml"));
+    if (toml.isEmpty()) return {};
+
+    const QStringList lines = QString::fromUtf8(toml).split(QLatin1Char('\n'));
+    bool inMinecraft = false;
+    int guard = 0;
+    for (const QString& raw : lines) {
+        const QString l = raw.trimmed();
+        if (l.startsWith(QLatin1String("modId")) && l.contains(QLatin1String("\"minecraft\""))) {
+            inMinecraft = true;
+            guard = 0;
+        }
+        if (!inMinecraft) continue;
+        const int p = l.indexOf(QLatin1String("versionRange"));
+        if (p >= 0) {
+            const int q1 = l.indexOf(QLatin1Char('"'), p);
+            const int q2 = (q1 >= 0) ? l.indexOf(QLatin1Char('"'), q1 + 1) : -1;
+            if (q1 >= 0 && q2 > q1) return l.mid(q1 + 1, q2 - q1 - 1);
+        }
+        if (++guard > 8) inMinecraft = false;
+    }
+    return {};
+}
+
+} // namespace
+
+QVariantMap LocalModManager::inspectModFile(const QString& filePath)
+{
+    QVariantMap out;
+    const QFileInfo fi(filePath);
+    if (!fi.exists() || !fi.isFile()) {
+        out[QStringLiteral("ok")] = false;
+        out[QStringLiteral("error")] = tr("文件不存在");
+        return out;
+    }
+
+    const LocalModEntry e = parseJar(filePath);
+    const qint64 size = e.fileSize > 0 ? e.fileSize : fi.size();
+
+    out[QStringLiteral("ok")] = true;
+    out[QStringLiteral("path")] = fi.absoluteFilePath();
+    out[QStringLiteral("fileName")] = fi.fileName();
+    out[QStringLiteral("name")] = e.modName.isEmpty() ? fi.completeBaseName() : e.modName;
+    out[QStringLiteral("modId")] = e.modId;
+    out[QStringLiteral("desc")] = e.description;
+    out[QStringLiteral("loader")] = e.loader;
+    out[QStringLiteral("size")] = QVariant::fromValue<qint64>(size);
+    out[QStringLiteral("sizeText")] = e.fileSizeText.isEmpty() ? formatFileSize(size) : e.fileSizeText;
+    // 图标是 parseJar 解到缓存目录里的本地文件；QML 的 Image 要 file:// 才能加载
+    out[QStringLiteral("icon")] = e.iconPath.isEmpty() ? QString()
+                                                       : QUrl::fromLocalFile(e.iconPath).toString();
+    out[QStringLiteral("mcHint")] = readModMcHint(fi.absoluteFilePath());
+    // parsed=false 说明没读到描述文件：仍然允许装（用户可能就是要试），但界面会标「未识别」
+    out[QStringLiteral("parsed")] = e.valid;
+    return out;
+}
+
+bool LocalModManager::importModFileOverwrite(const QString& filePath, const QString& versionId,
+                                             QString* error)
+{
+    const QFileInfo fi(filePath);
+    if (!fi.exists() || !fi.isFile()) {
+        if (error) *error = tr("文件不存在");
+        return false;
+    }
+
+    const QString dstDir = modsDir(versionId);
+    if (dstDir.isEmpty()) {
+        if (error) *error = tr("找不到该实例的 mods 目录");
+        return false;
+    }
+    QDir().mkpath(dstDir);
+
+    const QString dstPath = dstDir + QStringLiteral("/") + fi.fileName();
+    // 覆盖语义：同名启用副本与禁用副本（x.jar.disabled）都先删掉，
+    // 否则会出现「新文件已就位、旧的禁用副本还占着名字」的两份并存。
+    QFile::remove(dstPath);
+    QFile::remove(dstPath + QStringLiteral(".disabled"));
+
+    if (!QFile::copy(filePath, dstPath)) {
+        if (error) *error = tr("复制文件失败");
+        return false;
+    }
+
+    qCInfo(logMgr) << QStringLiteral("[本地Mod] 拖入覆盖安装 文件=%1 目标=%2")
+                          .arg(fi.fileName(), dstPath);
+    emit modsChanged(versionId);
+    emit importFinished(fi.fileName(), true, QString());
+    return true;
+}
+
 bool LocalModManager::importResourcePack(const QString& filePath, const QString& versionId)
 {
     QFileInfo fi(filePath);

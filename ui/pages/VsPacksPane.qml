@@ -130,6 +130,7 @@ Item {
         // 同 Mod 页：ListView 虚拟化，避免一次性实例化所有资源包行
         ListView {
             id: packList
+            ScrollBar.vertical: SScrollBar {}
             width: parent.width
             height: parent.height - 48
             clip: true

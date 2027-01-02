@@ -5,7 +5,7 @@
 //   ①版本 → ②JRE/JDK → ③架构 → ④系统 → ⑤分发形式（ZIP/ MSI）
 // 已选步骤在下方卡片栈里收成一行（带「修改」），当前步骤展开；架构/系统按本机自动预选，可改。
 import QtQuick
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import ShadowLauncher.Next
 
@@ -408,6 +408,7 @@ Item {
     // ══════════ 布局 ══════════
     Flickable {
         id: scrollArea
+        ScrollBar.vertical: SScrollBar {}
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: parent.top

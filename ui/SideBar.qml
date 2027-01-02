@@ -69,20 +69,38 @@ Item {
         if (root.hideHelp && root.currentKey === "help") root.currentKey = "launch"
         root.hideTip()
     }
+    // MCQMH: 关掉收藏开关时同样退回启动
+    onHideFavoritesChanged: {
+        if (root.hideFavorites && root.currentKey === "favorites") root.currentKey = "launch"
+        root.hideTip()
+    }
 
     // key：逻辑标识（路由判断用，永不翻译）；label：显示文案（走翻译）
     readonly property var mainItems: [
         { key: "launch",      ic: "play",     label: qsTr("启动"),     group: "main" },
         { key: "download",    ic: "download", label: qsTr("下载"),     group: "main" },
         { key: "progress",    ic: "list",     label: qsTr("下载进度"), group: "main" },
+        // MCQMH: 收藏页入口（预览功能，hideFavorites 时整项不出现）
+        { key: "favorites",   ic: "star",     label: qsTr("收藏"),     group: "main" },
         { key: "multiplayer", ic: "globe",    label: qsTr("联机"),     group: "main" },
         { key: "settings",    ic: "settings", label: qsTr("设置"),     group: "main" },
         { key: "experimental", ic: "flask-conical", label: qsTr("实验性功能"), group: "main" }
     ]
+    // MCQMH: 主组实际显示项：收藏是预览功能，开关关着时整项不出现
+    readonly property var navItems: {
+        var out = []
+        for (var i = 0; i < mainItems.length; ++i) {
+            if (mainItems[i].key === "favorites" && root.hideFavorites) continue
+            out.push(mainItems[i])
+        }
+        return out
+    }
     // MCQMH: 隐藏赞助入口（设置→关于里可切换，见 SettingsBackend.sponsorHidden）
     property bool hideSponsor: false
     // MCQMH: 隐藏侧栏「使用指南」（帮助文档）入口
     property bool hideHelp: false
+    // MCQMH: 收藏是预览功能，默认关；关着的时候侧栏不放这个入口
+    property bool hideFavorites: true
     readonly property var subItems: {
         var all = [
             { key: "help",     ic: "book-open", label: qsTr("帮助文档"), group: "sub" },
@@ -205,7 +223,7 @@ Item {
             }
         }
 
-        Repeater { model: root.mainItems; delegate: navRow }
+        Repeater { model: root.navItems; delegate: navRow }
 
         Item { Layout.preferredHeight: 12 }
         Rectangle {

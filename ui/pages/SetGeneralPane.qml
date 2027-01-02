@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import QtQuick
+import QtQuick.Controls.Basic
 import ShadowLauncher.Next
 
 Item {
@@ -12,6 +13,7 @@ Item {
 
     Flickable {
         id: flick
+        ScrollBar.vertical: SScrollBar {}
         anchors.fill: parent
         clip: true
         contentWidth: width

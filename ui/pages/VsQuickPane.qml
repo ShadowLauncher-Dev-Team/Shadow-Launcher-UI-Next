@@ -9,6 +9,7 @@
 //   按下：整个瓦片 0.98 → 1，durPress + easePop，只做按下这一下
 //   入场必须作用在行容器上 —— 行内矩形已经绑了 hover 的 opacity，同一元素再叠一层就是两次淡入
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import ShadowLauncher.Next
 
@@ -33,6 +34,7 @@ Item {
     }
 
     Flickable {
+        ScrollBar.vertical: SScrollBar {}
         anchors.fill: parent
         clip: true
         contentWidth: width

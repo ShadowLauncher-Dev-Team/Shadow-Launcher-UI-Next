@@ -166,7 +166,7 @@ Popup {
             spacing: 6
             reuseItems: true
             boundsBehavior: Flickable.StopAtBounds
-            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            ScrollBar.vertical: SScrollBar {}
             delegate: CheckBox {
                 id: choice
                 required property int index

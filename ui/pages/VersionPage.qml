@@ -7,7 +7,7 @@
 // 本页不写死任何版本名；动效统一走 Theme（入场、指示条滑动、详情切换）。
 import QtQuick
 import QtQuick.Layouts
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 import ShadowLauncher.Next
 
@@ -921,6 +921,7 @@ Item {
             // 列表
             ListView {
                 id: vlist
+                ScrollBar.vertical: SScrollBar {}
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: searchBox.bottom

@@ -5,6 +5,7 @@
 // 动效：左栏选中胶囊继承主菜单 SideBar（单个 Item 的 y 用 durSlow+easeEnter 滑到新位置）；
 //       内容区分区切换用 durBase 淡入+上移 6px，与壳的整页切换（durPage）分层，不互相干扰
 import QtQuick
+import QtQuick.Controls.Basic
 import ShadowLauncher.Next
 
 Item {
@@ -281,6 +282,7 @@ Item {
 
         Flickable {
             id: navFlick
+            ScrollBar.vertical: SScrollBar {}
             anchors.fill: parent
             anchors.topMargin: 10
             anchors.bottomMargin: 10

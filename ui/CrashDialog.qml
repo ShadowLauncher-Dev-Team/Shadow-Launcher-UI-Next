@@ -8,6 +8,7 @@
 // 交互：只能通过「好的」关闭；点击提示框外部、按 Esc 都不会关闭。
 // 事实只陈述本次会话观测到的信息；无法推断原因时显示标准说辞，不猜测、不留空。
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import ShadowLauncher.Next
 
@@ -489,6 +490,7 @@ Item {
                     anchors.fill: parent
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: SScrollBar {}
                     contentWidth: width
                     contentHeight: bodyCol.implicitHeight
                     interactive: contentHeight > height
@@ -709,21 +711,7 @@ Item {
                     }
                 }
 
-                // 细滚动条：仅内容超出时显示
-                Rectangle {
-                    anchors.right: parent.right
-                    anchors.rightMargin: -4
-                    width: 3
-                    radius: 1.5
-                    color: Theme.line3
-                    height: Math.max(24, bodyFlick.height * bodyFlick.height / Math.max(1, bodyFlick.contentHeight))
-                    y: Math.max(0, Math.min(bodyFlick.height - height,
-                          bodyFlick.contentY / Math.max(1, bodyFlick.contentHeight - bodyFlick.height) * (bodyFlick.height - height)))
-                    opacity: dlg.hasMore ? 0.85 : 0.0
-                    Behavior on opacity {
-                        NumberAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard }
-                    }
-                }
+                // 滚动条统一走 SScrollBar（原先这里是自绘的 3px 长条，既不能拖、外观也和别处不一致）
             }
 
             // ── 底部：整合导出 / 打开文件夹 / 好的 ──

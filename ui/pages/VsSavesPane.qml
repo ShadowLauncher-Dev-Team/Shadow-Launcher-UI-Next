@@ -130,6 +130,7 @@ Item {
         // ── 单列列表：ListView 虚拟化，存档目录大时也不一次性实例化 ──
         ListView {
             id: saveList
+            ScrollBar.vertical: SScrollBar {}
             width: parent.width
             height: parent.height - 48
             clip: true

@@ -14,7 +14,15 @@ Rectangle {
     property int downloads: 0
     property string source: "Modrinth"
     property string dateModified: ""
+    // 收藏（MCQMH）：favable=false 时右上角不出星标（数据包 / 整合包不收藏）
+    property bool favable: true
+    // 支持的加载器（逗号串）与运行环境（client / server / both / 空=未知），
+    // 只做透传：收藏时一起存进收藏条目，收藏页才能按这两项筛
+    property string loaders: ""
+    property string env: ""
+    property bool faved: false
     signal clicked()
+    signal favToggled()
 
     property bool hovered: false
 
@@ -83,8 +91,8 @@ Rectangle {
         anchors.fill: parent
         hoverEnabled: true
         cursorShape: Qt.PointingHandCursor
-        onEntered: tile.hovered = true
-        onExited: tile.hovered = false
+        // hover 交给下面的 HoverHandler：星标浮层盖住右上角时，
+        // MouseArea 的 containsMouse 会瞬间变 false，卡片会跟着抖一下
         // 鼠标按下也拿焦点：键盘与鼠标共用同一套焦点状态
         onPressed: {
             tile.pressed = true
@@ -209,6 +217,46 @@ Rectangle {
                 font.family: Theme.fontFamily
                 font.pixelSize: 10
             }
+        }
+    }
+
+    HoverHandler {
+        onHoveredChanged: tile.hovered = hovered
+    }
+
+    // 收藏星标：光标进卡片才浮现（已收藏的常显），点一下切换，只一个图标不带文字
+    Item {
+        id: favSlot
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.rightMargin: 8
+        anchors.topMargin: 8
+        width: 24; height: 24
+        visible: tile.favable && (tile.hovered || tile.faved)
+        opacity: favHit.containsMouse ? 1.0 : (tile.faved ? 0.85 : 0.7)
+        Behavior on opacity { NumberAnimation { duration: Theme.durFast; easing.type: Theme.easeStandard } }
+
+        Rectangle {
+            anchors.fill: parent
+            radius: 12
+            color: favHit.containsMouse ? Theme.bgRaised : Theme.bgCard
+            border.width: 1
+            border.color: favHit.containsMouse ? Theme.line3 : Theme.line2
+        }
+        SIcon {
+            anchors.centerIn: parent
+            name: tile.faved ? "star-filled" : "star"
+            size: 13
+            color: tile.faved ? "#f5c542" : Theme.fg3
+        }
+        MouseArea {
+            id: favHit
+            anchors.fill: parent
+            hoverEnabled: true
+            cursorShape: Qt.PointingHandCursor
+            // 星标自己也要把卡片点亮：否则鼠标移到星标上，卡片 hover 结束、星标先消失
+            onContainsMouseChanged: if (containsMouse) tile.hovered = true
+            onClicked: tile.favToggled()
         }
     }
 

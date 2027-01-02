@@ -5,6 +5,7 @@
 // 手动项存在 QSettings 的 java/userPaths，重启后仍在；「删除」只对手动项出现 ——
 // 扫描项删了下次扫描还会回来，所以后端会明确拒绝（见 removeJavaPath）。
 import QtQuick
+import QtQuick.Controls.Basic
 import ShadowLauncher.Next
 
 Item {
@@ -93,6 +94,7 @@ Item {
 
     Flickable {
         id: flick
+        ScrollBar.vertical: SScrollBar {}
         anchors.fill: parent
         clip: true
         contentWidth: width

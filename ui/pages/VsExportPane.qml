@@ -357,15 +357,9 @@ Item {
                     contentWidth: width
                     contentHeight: treeCol.implicitHeight + 12
                     boundsBehavior: Flickable.StopAtBounds
-                    ScrollBar.vertical: ScrollBar {
+                    // 统一成 SScrollBar（MCQMH 2026-01-02）：Win11 式细圆头滑块 + 2 秒空闲淡出
+                    ScrollBar.vertical: SScrollBar {
                         id: treeBar
-                        policy: ScrollBar.AsNeeded
-                        width: 6
-                        contentItem: Rectangle {
-                            radius: 3
-                            color: Theme.bgHover
-                            implicitWidth: 6
-                        }
                     }
 
                     Column {
@@ -920,11 +914,8 @@ Item {
                     cacheBuffer: 300
                     boundsBehavior: Flickable.StopAtBounds
 
-                    ScrollBar.vertical: ScrollBar {
+                    ScrollBar.vertical: SScrollBar {
                         id: modBar
-                        policy: ScrollBar.AsNeeded
-                        width: 6
-                        contentItem: Rectangle { radius: 3; color: Theme.bgHover; implicitWidth: 6 }
                     }
 
                     delegate: Item {

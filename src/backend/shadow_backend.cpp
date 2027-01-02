@@ -2801,6 +2801,35 @@ bool ShadowBackend::dirExists(const QString &path) const
     return !path.isEmpty() && QDir(path).exists();
 }
 
+// MCQMH: 收藏夹持久化。整体存成一串 JSON 放 QSettings：
+// 收藏夹是纯界面侧的概念（默认夹 + 用户自建夹 + 一个项可属多夹），
+// 用 QAbstractListModel 反而要在 C++ 里再复制一遍增删改逻辑，QML 侧每次改动都得
+// 走一遍 model → 序列化，得不偿失。这里只做「读回原字符串 / 写回原字符串」。
+QString ShadowBackend::favoritesJson() const
+{
+    QSettings s(QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    return s.value(QStringLiteral("favorites/v1")).toString();
+}
+
+void ShadowBackend::setFavoritesJson(const QString &json)
+{
+    QSettings s(QCoreApplication::organizationName(), QCoreApplication::applicationName());
+    s.setValue(QStringLiteral("favorites/v1"), json);
+    s.sync();
+}
+
+bool ShadowBackend::removeFile(const QString &path)
+{
+    if (path.isEmpty())
+        return false;
+    const QFileInfo fi(path);
+    if (!fi.exists())
+        return true;
+    // dirExists 只回答「目录在不在」，删文件走 QFile::remove：
+    // 失败（占用/权限）时返回 false，由 QML 决定是放弃覆盖还是照样写新文件。
+    return QFile::remove(fi.absoluteFilePath());
+}
+
 QString ShadowBackend::resolveIconUrl(const QString &url)
 {
     return m_fetchEngine ? m_fetchEngine->iconLocalPath(url) : url;
@@ -3361,6 +3390,47 @@ bool ShadowBackend::importMod(const QString& filePath, const QString& versionId)
 {
     if (!m_localMods) return false;
     return m_localMods->importMod(filePath, versionId);
+}
+
+// MCQMH: 拖入安装前的「这是什么 Mod」查询
+QVariantMap ShadowBackend::inspectModFile(const QString& filePath)
+{
+    if (!m_localMods) {
+        QVariantMap out;
+        out[QStringLiteral("ok")] = false;
+        out[QStringLiteral("error")] = QStringLiteral("本地 Mod 管理器未就绪");
+        return out;
+    }
+    return m_localMods->inspectModFile(filePath);
+}
+
+void ShadowBackend::addResourceCard(const QString& cardId, const QString& displayName)
+{
+    if (m_version) m_version->addResourceCard(cardId, displayName);
+}
+
+void ShadowBackend::updateResourceCard(const QString& cardId, qreal progress,
+                                       const QString& status, qint64 speed)
+{
+    if (m_version) m_version->updateResourceCard(cardId, progress, status, speed);
+}
+
+void ShadowBackend::completeResourceCard(const QString& cardId)
+{
+    if (m_version) m_version->completeResourceCard(cardId);
+}
+
+void ShadowBackend::failResourceCard(const QString& cardId, const QString& error)
+{
+    if (m_version) m_version->failResourceCard(cardId, error);
+}
+
+// MCQMH: 拖入安装（覆盖语义）
+bool ShadowBackend::importModFileOverwrite(const QString& filePath, const QString& versionId)
+{
+    if (!m_localMods) return false;
+    QString err;
+    return m_localMods->importModFileOverwrite(filePath, versionId, &err);
 }
 
 bool ShadowBackend::importResourcePack(const QString& filePath, const QString& versionId)

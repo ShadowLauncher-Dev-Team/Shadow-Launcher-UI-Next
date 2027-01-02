@@ -8,6 +8,7 @@
 // 形态沿用启动器语言：bgCard + 1px line2 + rWin 圆角（与 AgreementGate / SCard 一致）、
 // SButton 主按钮；动效全部走 Theme 令牌。
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import ShadowLauncher.Next
 
@@ -242,6 +243,7 @@ Item {
                     anchors.fill: parent
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: SScrollBar {}
                     contentWidth: width
                     contentHeight: bodyText.paintedHeight
                     interactive: contentHeight > height
@@ -264,19 +266,7 @@ Item {
                     }
                 }
 
-                // 细滚动条：仅内容超出时显示
-                Rectangle {
-                    visible: dlg.hasMore
-                    anchors.right: parent.right
-                    anchors.rightMargin: -6
-                    width: 3
-                    radius: 1.5
-                    color: Theme.line3
-                    height: Math.max(24, flick.height * flick.height / Math.max(1, flick.contentHeight))
-                    y: Math.max(0, Math.min(flick.height - height,
-                          flick.contentY / Math.max(1, flick.contentHeight - flick.height) * (flick.height - height)))
-                    opacity: 0.85
-                }
+                // 滚动条统一走 SScrollBar（原先这里是自绘的 3px 长条，既不能拖、外观也和别处不一致）
             }
 
             // ── 底部 ──

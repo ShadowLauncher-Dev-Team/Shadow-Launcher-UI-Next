@@ -3,6 +3,7 @@
 //
 // 模式语义（backend resolvedMemoryMB）：0=跟随全局 1=自动 2=自定义
 import QtQuick
+import QtQuick.Controls.Basic
 import ShadowLauncher.Next
 
 Item {
@@ -55,6 +56,7 @@ Item {
     }
 
     Flickable {
+        ScrollBar.vertical: SScrollBar {}
         anchors.fill: parent
         clip: true
         contentWidth: width

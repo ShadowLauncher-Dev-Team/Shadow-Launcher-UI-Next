@@ -4,6 +4,7 @@
 // 一张卡 = 一个功能域：Java 环境 / JVM 参数 / 启动行为 / 游戏参数 / 命令。
 // Java 独立选择，不受 JVM / 游戏参数的配置模式影响。
 import QtQuick
+import QtQuick.Controls.Basic
 import ShadowLauncher.Next
 
 Item {
@@ -112,6 +113,7 @@ Item {
     }
 
     Flickable {
+        ScrollBar.vertical: SScrollBar {}
         anchors.fill: parent
         clip: true
         contentWidth: width

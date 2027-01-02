@@ -80,6 +80,7 @@ Item {
     }
 
     Flickable {
+        ScrollBar.vertical: SScrollBar {}
         anchors.fill: parent
         clip: true
         contentWidth: width

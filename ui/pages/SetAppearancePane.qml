@@ -6,6 +6,7 @@
 //   ShadowBackend     b.colorScheme（Theme.scheme 由 StageShell 同步）、b.customBgUrl、b.bgPresets()…
 //   预览与启动页共用 SBgImage，取景公式只此一处，避免"预览和实际不一样"。
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import QtQuick.Window
 import QtQuick.Effects
@@ -193,6 +194,7 @@ Item {
 
     Flickable {
         id: flick
+        ScrollBar.vertical: SScrollBar {}
         anchors.fill: parent
         clip: true
         contentWidth: width

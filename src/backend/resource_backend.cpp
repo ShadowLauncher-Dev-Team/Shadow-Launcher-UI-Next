@@ -2704,6 +2704,8 @@ QVariantList ResourceBackend::parseSearchResponseItems(const QJsonArray& results
         entry[QStringLiteral("categories")] = QVariant(catList);
         entry[QStringLiteral("typeList")]   = QVariant(typeList);
         entry[QStringLiteral("clientSide")] = obj[QStringLiteral("client_side")].toString();
+        // 服务端支持度：和 clientSide 一起才判得出「仅客户端 / 仅服务端 / 双端」（收藏页筛选用）
+        entry[QStringLiteral("serverSide")] = obj[QStringLiteral("server_side")].toString();
         QStringList allLoaders;
         const QJsonArray rawCats = obj[QStringLiteral("loaders")].toArray();
         for (const QJsonValue& cv : rawCats) {

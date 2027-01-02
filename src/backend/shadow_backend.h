@@ -737,6 +737,17 @@ public:
     /// 启/禁用光影包（x.zip ↔ x.zip.disabled，游戏只扫 *.zip）
     Q_INVOKABLE bool setShaderPackEnabled(const QString& filename, const QString& versionId = {}, bool enabled = true);
     Q_INVOKABLE bool importMod(const QString& filePath, const QString& versionId = {});
+    // MCQMH: 拖入安装用。inspectModFile 读名字/描述/图标/加载器/游戏版本要求（不落盘）；
+    // importModFileOverwrite 按覆盖语义装进 mods/（同名连同 .disabled 副本一起替换）。
+    Q_INVOKABLE QVariantMap inspectModFile(const QString& filePath);
+    Q_INVOKABLE bool importModFileOverwrite(const QString& filePath, const QString& versionId = {});
+    // 下载列表的任务卡（VersionBackend 的 resource-card 通道）。拖入 Mod 的安装任务要出现在
+    // 「下载进度」里，但 QML 侧只拿得到 installCardsModel（只读），拿不到 versionBackend 指针，
+    // 所以在这里开四个薄转发。iid 用 "mod:" 前缀 —— 后端与下载页都靠它把卡片当文件任务自动退场。
+    Q_INVOKABLE void addResourceCard(const QString& cardId, const QString& displayName);
+    Q_INVOKABLE void updateResourceCard(const QString& cardId, qreal progress, const QString& status, qint64 speed = 0);
+    Q_INVOKABLE void completeResourceCard(const QString& cardId);
+    Q_INVOKABLE void failResourceCard(const QString& cardId, const QString& error);
 
     // ── 全局拖入识别 ────────────────────────────────────────────────
     // 用户从任何位置把文件/链接拖进启动器，都需要先回答"这是什么"。
@@ -1023,6 +1034,14 @@ public:
     /// 把一个不存在的目录递给 FileDialog/pickFolder，会静默退回到「下载」文件夹 ——
     /// 那正是「资源下载默认落在系统下载目录」的老毛病。
     Q_INVOKABLE bool dirExists(const QString &path) const;
+
+    // MCQMH: 收藏夹数据。结构由 QML 定义（folders / items / assign），C++ 只负责
+    // 按 QSettings 落盘，避免为一个纯界面功能再派生一套 QAbstractListModel。
+    Q_INVOKABLE QString favoritesJson() const;
+    Q_INVOKABLE void setFavoritesJson(const QString &json);
+    /// MCQMH: 删单个文件（一键安装按「覆盖」策略，落盘前先把同名旧文件删掉）。
+    /// 文件本就不存在时返回 true —— 覆盖语义下「没有旧文件」不是失败。
+    Q_INVOKABLE bool removeFile(const QString &path);
 
     Q_INVOKABLE QString resolveIconUrl(const QString &url);
 

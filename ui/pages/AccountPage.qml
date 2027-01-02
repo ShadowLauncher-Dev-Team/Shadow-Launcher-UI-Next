@@ -3,6 +3,7 @@
 // 三种登录方式严格分离（lastLoginMode：0 正版 / 1 离线 / 2 外置），互不复用输入。
 // 头像规则：MC 头像是方形，不用圆形头像，也不给头像加边框或圆角（用户明确要求）。
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import ShadowLauncher.Next
 
@@ -760,6 +761,7 @@ Item {
             // 不会销毁重建任何一行。
             Flickable {
                 id: menuFlick
+                ScrollBar.vertical: SScrollBar {}
                 anchors.left: parent.left
                 anchors.right: parent.right
                 anchors.top: listTitle.bottom
@@ -1128,6 +1130,7 @@ Item {
             // 否则"移除此账号"这类排在最后的东西会被裁到窗外点不到。
             Flickable {
                 id: detailFlick
+                ScrollBar.vertical: SScrollBar {}
                 anchors.fill: parent
                 visible: page.hasAccount && !page.loginPanel && !page.showRelogin
                 contentWidth: width
@@ -1466,6 +1469,7 @@ Item {
                     // 披风列表
                     Flickable {
                         id: capeFlick
+                        ScrollBar.vertical: SScrollBar {}
                         width: parent.width
                         // 给上下各留 2px：磁贴若是正好贴着 Flickable 的裁剪边界，
                         // 边框/圆角在高 DPI 或不同窗口尺寸下会被裁掉几个像素。

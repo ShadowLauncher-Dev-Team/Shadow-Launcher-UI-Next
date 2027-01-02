@@ -295,6 +295,8 @@ set_source_files_properties(ui/pages/VsSavesPane.qml PROPERTIES QT_RESOURCE_ALIA
 set_source_files_properties(ui/pages/VsExportPane.qml PROPERTIES QT_RESOURCE_ALIAS pages/VsExportPane.qml)
 set_source_files_properties(ui/pages/VsShadersPane.qml PROPERTIES QT_RESOURCE_ALIAS pages/VsShadersPane.qml)
 set_source_files_properties(ui/controls/SDropZone.qml PROPERTIES QT_RESOURCE_ALIAS controls/SDropZone.qml)
+set_source_files_properties(ui/controls/SScrollBar.qml PROPERTIES QT_RESOURCE_ALIAS controls/SScrollBar.qml)
+set_source_files_properties(ui/ModDropInstallDialog.qml PROPERTIES QT_RESOURCE_ALIAS ModDropInstallDialog.qml)
 set_source_files_properties(ui/controls/SetGroup.qml PROPERTIES QT_RESOURCE_ALIAS controls/SetGroup.qml)
 set_source_files_properties(ui/controls/SetRow.qml PROPERTIES QT_RESOURCE_ALIAS controls/SetRow.qml)
 set_source_files_properties(ui/controls/SetStack.qml PROPERTIES QT_RESOURCE_ALIAS controls/SetStack.qml)
@@ -307,6 +309,10 @@ set_source_files_properties(ui/pages/SetDownloadPane.qml PROPERTIES QT_RESOURCE_
 set_source_files_properties(ui/pages/ExperimentalPage.qml PROPERTIES QT_RESOURCE_ALIAS pages/ExperimentalPage.qml)
 set_source_files_properties(ui/pages/SetAppearancePane.qml PROPERTIES QT_RESOURCE_ALIAS pages/SetAppearancePane.qml)
 set_source_files_properties(ui/pages/SetAboutPane.qml PROPERTIES QT_RESOURCE_ALIAS pages/SetAboutPane.qml)
+set_source_files_properties(ui/pages/FavoritesPage.qml PROPERTIES QT_RESOURCE_ALIAS pages/FavoritesPage.qml)
+# 收藏数据单例：三处界面共用同一份，必须标成单例类型
+set_source_files_properties(ui/Favorites.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(ui/EnableFavoritesDialog.qml PROPERTIES QT_RESOURCE_ALIAS EnableFavoritesDialog.qml)
 
 qt_add_qml_module(ShadowLauncher
     URI ShadowLauncher.Next
@@ -319,6 +325,8 @@ qt_add_qml_module(ShadowLauncher
         ui/StartupIntroHalo.qml
         ui/Main.qml
         ui/Theme.qml
+        ui/Favorites.qml
+        ui/EnableFavoritesDialog.qml
         ui/StageShell.qml
         ui/SideBar.qml
         ui/ResizeFrame.qml
@@ -346,6 +354,7 @@ qt_add_qml_module(ShadowLauncher
     ui/controls/SRipple.qml
         ui/pages/ResourcePage.qml
         ui/pages/ResourceDetailPage.qml
+        ui/pages/FavoritesPage.qml
         ui/pages/JavaPage.qml
         ui/pages/MultiplayerPage.qml
         ui/pages/VersionSettingsPage.qml
@@ -374,6 +383,8 @@ qt_add_qml_module(ShadowLauncher
   ui/pages/VsExportPane.qml
         ui/pages/VsShadersPane.qml
         ui/controls/SDropZone.qml
+        ui/controls/SScrollBar.qml
+        ui/ModDropInstallDialog.qml
         ui/controls/SetGroup.qml
         ui/controls/SetRow.qml
         ui/controls/SetStack.qml
@@ -482,6 +493,7 @@ qt6_add_resources(ShadowLauncher "icon_resources"
         icons/lucide/eye.svg
         icons/lucide/package-plus.svg
         icons/lucide/star.svg
+        icons/lucide/star-filled.svg
         icons/lucide/pen.svg
         icons/lucide/alert-triangle.svg
         icons/lucide/terminal.svg

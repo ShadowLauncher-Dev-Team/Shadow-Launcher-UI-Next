@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Window
 import ShadowLauncher.Next
 
@@ -11,6 +12,9 @@ Item {
     readonly property var s: pane.b ? pane.b.settings() : null
     readonly property bool narrow: hostWindow ? hostWindow.width < 900 : width < 690
     readonly property int padH: narrow ? 32 : 72
+
+    // MCQMH: 请求开启「收藏」预览功能（由页内的确认弹窗接住）
+    signal requestEnableFavorites()
 
     Item {
         id: topBar
@@ -36,6 +40,7 @@ Item {
 
     Flickable {
         id: flick
+        ScrollBar.vertical: SScrollBar {}
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: topBar.bottom
@@ -105,6 +110,42 @@ Item {
                 }
             }
 
+            // MCQMH: 收藏（预览功能）。总开关控制侧栏入口 / 资源卡片星标 / 详情页收藏按钮，
+            // 关掉只收入口，已收藏的数据原样保留，重新打开就能看到。
+            SetGroup {
+                width: parent.width
+                title: qsTr("资源与收藏")
+                SetRow {
+                    width: parent.width
+                    divider: false
+                    label: qsTr("收藏")
+                    desc: qsTr("预览功能：在资源库收藏 Mod、光影与资源包，并可一键安装到选中实例。未经高压力测试，可能不稳定，建议另建一个实例文件夹试用。")
+                    SSwitch {
+                        id: favSwitch
+                        checked: pane.s ? !!pane.s.favoritesEnabled : false
+                        // 用户拨过之后 checked 会与设置值脱钩：用 Binding 单向回同步，
+                        // 保证「弹窗取消 → 开关仍显示关」不会残留成开。
+                        Binding {
+                            target: favSwitch
+                            property: "checked"
+                            value: pane.s ? !!pane.s.favoritesEnabled : false
+                            restoreMode: Binding.RestoreNone
+                        }
+                        // 开启不做视觉上的「直接打开」：先把开关弹回，再走确认弹窗。
+                        // SSwitch 内部是 checked = !checked，会破坏与设置值的绑定，所以手动回同步。
+                        onToggled: (c) => {
+                            if (!pane.s) return
+                            if (c) {
+                                favSwitch.checked = false
+                                pane.requestEnableFavorites()
+                            } else {
+                                pane.s.favoritesEnabled = false
+                            }
+                        }
+                    }
+                }
+            }
+
             SetGroup {
                 width: parent.width
                 title: qsTr("启动器")
@@ -130,4 +171,13 @@ Item {
             }
         }
     }
+
+    // 开启「收藏」前的确认弹窗：红雾遮罩 + 背景模糊 + 抄写校验
+    EnableFavoritesDialog {
+        id: favDialog
+        blurTarget: pane
+        settings: pane.s
+        toast: pane.toast
+    }
+    onRequestEnableFavorites: favDialog.open()
 }

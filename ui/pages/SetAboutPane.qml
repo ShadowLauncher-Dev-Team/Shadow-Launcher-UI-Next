@@ -4,7 +4,7 @@
 // 鸣谢与内测名单的文案沿用旧设置页；改名单只改本文件的 credits 列表与下面的分组。
 import QtQuick
 // MCQMH: 隐藏赞助入口的确认弹层用 Popup
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import ShadowLauncher.Next
 
 Item {
@@ -42,6 +42,7 @@ Item {
 
     Flickable {
         id: flick
+        ScrollBar.vertical: SScrollBar {}
         anchors.fill: parent
         clip: true
         contentWidth: width

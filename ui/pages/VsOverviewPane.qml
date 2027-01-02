@@ -4,6 +4,7 @@
 // 这一页只回答"这个版本是什么状况"：身份、运行参数、内容数量、目录位置。
 // 所有计数走异步接口（listMods 同步版会逐个解 jar，会把 UI 卡住）。
 import QtQuick
+import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import ShadowLauncher.Next
 
@@ -100,6 +101,7 @@ Item {
     }
 
     Flickable {
+        ScrollBar.vertical: SScrollBar {}
         anchors.fill: parent
         clip: true
         contentWidth: width

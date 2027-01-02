@@ -2,7 +2,7 @@
 import QtQuick
 import QtQuick.Window
 import QtQuick.Layouts
-import QtQuick.Controls
+import QtQuick.Controls.Basic
 import QtQuick.Effects
 import ShadowLauncher.Next
 
@@ -159,6 +159,19 @@ Item {
     //   failedState ：本轮结束、没有卡片、后端报过失败（searchError 非空）→ 失败文案 + 具体原因 + 重试
     //   emptyState  ：本轮结束、没有卡片、后端没报失败 → 请求成功但 0 条，「没有找到匹配的资源」
     // 后端只在「没有任何源成功应答」时才发失败信号，所以这两个状态不会互相误判。
+    // Modrinth 的 client_side / server_side：required / optional / unsupported
+    // 组合出「仅客户端 / 仅服务端 / 双端」，空串 = 未知（不参与筛选）
+    function envOf(clientSide, serverSide) {
+        var c = String(clientSide || "")
+        var s = String(serverSide || "")
+        var cOk = c.length > 0 && c !== "unsupported"
+        var sOk = s.length > 0 && s !== "unsupported"
+        if (cOk && !sOk) return "client"
+        if (!cOk && sOk) return "server"
+        if (cOk && sOk) return "both"
+        return ""
+    }
+
     readonly property bool loadingState: page.busy && listModel.count === 0
     readonly property bool failedState: listModel.count === 0 && !page.busy && page.searchError.length > 0
     readonly property bool emptyState: listModel.count === 0 && !page.busy && page.searchError.length === 0
@@ -256,7 +269,10 @@ Item {
                 slug: r.slug || "",
                 downloads: r.downloads || 0,
                 source: r.source || "Modrinth",
-                dateModified: r.dateModified || ""
+                dateModified: r.dateModified || "",
+                // 收藏页要按「加载器 / 环境」筛，这两个字段必须跟着卡片走
+                loaders: (r.loadersList || []).join(","),
+                env: page.envOf(r.clientSide, r.serverSide)
             })
         }
         // 验收钩子：--ui-detail-first 自动打开第一条（截图用，不影响正常交互）
@@ -444,6 +460,7 @@ Item {
 
             GridView {
             id: grid
+                ScrollBar.vertical: SScrollBar {}
             anchors.fill: parent
             clip: true
             model: listModel
@@ -493,10 +510,26 @@ Item {
                     source: model.source
                     dateModified: model.dateModified
                     shimmerPhase: page.shinePhase
+                    // 收藏：数据包 / 整合包不给收藏（favable=false 自动不显示星标）
+                    favable: Favorites.favable(page.kind)
+                    faved: Favorites.has(page.kind, model.slug)
+                    loaders: model.loaders
+                    env: model.env
+                    onFavToggled: {
+                        var on = Favorites.toggle(page.kind, model.slug, {
+                            source: model.source, title: model.title, zh: model.zh,
+                            desc: model.desc, icon: model.icon,
+                            downloads: model.downloads, dateModified: model.dateModified,
+                            loaders: model.loaders, env: model.env
+                        })
+                        if (page.toast) page.toast.show(on ? qsTr("已收藏「%1」").arg(model.zh.length > 0 ? model.zh : model.title)
+                                                          : qsTr("已取消收藏"), 2200, "info")
+                    }
                     onClicked: page.openDetail(page.kind, {
                         slug: model.slug, title: model.title, zh: model.zh,
                         desc: model.desc, icon: model.icon, downloads: model.downloads,
-                        source: model.source, dateModified: model.dateModified
+                        source: model.source, dateModified: model.dateModified,
+                        loaders: model.loaders, env: model.env
                     })
                 }
             }

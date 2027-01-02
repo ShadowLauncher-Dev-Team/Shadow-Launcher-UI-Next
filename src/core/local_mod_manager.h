@@ -68,6 +68,17 @@ public:
     // Import a JAR file to the mods folder (copy), trigger scan
     bool importMod(const QString& filePath, const QString& versionId);
 
+    // ── 拖入安装（MCQMH 2026-01-02）──
+    // 拖动一个 Mod 文件进启动器时，还没决定装不装，先得知道「这是哪个 Mod、什么加载器、
+    // 要什么游戏版本、有没有图标」。复用 parseJar() 的解析结果，再补一条
+    // fabric.mod.json / mods.toml 里声明的 minecraft 版本区间（原样字符串，供上层宽松比对）。
+    QVariantMap inspectModFile(const QString& filePath);
+
+    /// 按「覆盖」语义把 Mod 文件复制进 mods/<versionId>/。
+    /// 与 importMod() 的区别：同名文件直接替换（旧文件与 .disabled 副本一起删），
+    /// 且不按扩展名拦截 —— 拖入只装用户明确挑中的文件，重名应当覆盖而不是加 (1)。
+    bool importModFileOverwrite(const QString& filePath, const QString& versionId, QString* error = nullptr);
+
     // Delete a mod by filename
     bool deleteMod(const QString& fileName, const QString& versionId);
 
