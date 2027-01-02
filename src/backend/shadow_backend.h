@@ -554,6 +554,7 @@ public:
         int offset, int limit, const QString& source = {});
     /// 池子运行时状态（诊断 / 分页 hasMore）：kind = mod | shader | resourcepack | modpack | datapack
     Q_INVOKABLE QVariantMap resourcePoolState(const QString& kind) const;
+    Q_INVOKABLE void invalidateResourceSearch(const QString& kind);
     Q_INVOKABLE void searchShadersEx(const QString& query, const QStringList& gameVersions,
         const QStringList& categories, const QStringList& performance,
         const QStringList& loader, int offset, int limit, const QString& source = {});

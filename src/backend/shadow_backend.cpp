@@ -3909,6 +3909,11 @@ void ShadowBackend::searchModsEx(const QString& query, const QString& loader,
                              environment, license, offset, limit, source);
 }
 
+void ShadowBackend::invalidateResourceSearch(const QString& kind)
+{
+    m_resource->invalidateResourceSearch(kind);
+}
+
 QVariantMap ShadowBackend::resourcePoolState(const QString& kind) const
 {
     if (!m_resource) return {};

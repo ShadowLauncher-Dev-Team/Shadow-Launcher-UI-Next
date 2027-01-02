@@ -123,6 +123,8 @@ public:
     /// hasMore = 池里还有下一页 或 任一源仍有未拉完的数据 —— 旧 QML 用
     /// pool.length > (page+1)*limit 判断，池刚好等于 need 时会误判"没有更多"，翻页按钮被禁死。
     Q_INVOKABLE QVariantMap resourcePoolState(const QString& kind) const;
+    // 下一次搜索重新请求当前分类，保留其它分类的结果池。
+    Q_INVOKABLE void invalidateResourceSearch(const QString& kind);
 
     /// 详情页「转到 XX / 复制链接」统一链接解析（2026-08-23）。
     /// kind: mod | resourcepack | shader | modpack | datapack

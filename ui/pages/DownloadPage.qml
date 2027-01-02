@@ -169,6 +169,20 @@ Item {
     // Sidebar 再次点"下载"时回到列表（已在本页时）
     function resetToList() { page.mode = 0; page.search = "" }
 
+    function refreshCurrent() {
+        if (!page.b) return
+        resourceTimer.stop()
+        if (page.tab === 0) {
+            page.refreshPending = true
+            refreshTimer.restart()
+            page.b.refreshVersionList()
+        } else if (page.tab === 6) {
+            javaView.refreshCurrent()
+        } else if (page.tab >= 1 && page.tab <= 5) {
+            resourceView.refreshCurrent()
+        }
+    }
+
     // 版本发布日期（后端 versionList 已带 date，缺省为空不显示）
     function dateOf(id) { return page.dateMap[id] || "" }
 
@@ -605,7 +619,7 @@ Item {
                     cursorShape: Qt.PointingHandCursor
                     // 点击后不弹「正在刷新」：只等后端回结果，再提示一次（成功/失败），
                     // 避免"弹个开始提示然后什么都没有"的反直觉反馈。
-                    onClicked: if (page.b) { page.refreshPending = true; refreshTimer.restart(); page.b.refreshVersionList() }
+                    onClicked: page.refreshCurrent()
                 }
             }
         }

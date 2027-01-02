@@ -617,6 +617,16 @@ void ResourceBackend::searchMods(const QString& query, const QString& loader)
                              QStringLiteral("relevance"));
 }
 
+void ResourceBackend::invalidateResourceSearch(const QString& kind)
+{
+    // 清除搜索键使下一次搜索重建结果池，并立即忽略旧请求的响应。
+    if (kind == QStringLiteral("mod")) { m_modSearchKey.clear(); ++m_modGen; }
+    else if (kind == QStringLiteral("shader")) { m_shaderSearchKey.clear(); ++m_shaderGen; }
+    else if (kind == QStringLiteral("resourcepack")) { m_rpSearchKey.clear(); ++m_rpGen; }
+    else if (kind == QStringLiteral("modpack")) { m_packSearchKey.clear(); ++m_packGen; }
+    else if (kind == QStringLiteral("datapack")) { m_dpSearchKey.clear(); ++m_dpGen; }
+}
+
 void ResourceBackend::searchModsEx(const QString& query, const QString& loader,
     const QString& category, const QStringList& gameVersions,
     const QString& environment, const QString& license,

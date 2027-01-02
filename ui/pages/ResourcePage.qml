@@ -209,6 +209,13 @@ Item {
     // 顶栏搜索框输入 → 防抖后再发请求（外部改 query 也走这里）
     onQueryChanged: queryTimer.restart()
 
+    function refreshCurrent() {
+        if (!page.b) return
+        queryTimer.stop()
+        page.b.invalidateResourceSearch(page.kind)
+        page.doSearch(0)
+    }
+
     function doSearch(pageNum) {
         if (!page.b) return
         page.pageNo = (pageNum === undefined) ? 0 : Math.max(0, pageNum)

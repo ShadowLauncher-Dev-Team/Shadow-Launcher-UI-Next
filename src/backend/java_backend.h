@@ -109,6 +109,7 @@ public:
 
 signals:
     void javaVersionsChanged();
+    void javaVersionsRefreshFinished(bool ok);
     void javaTypesChanged();
     void javaArchsChanged();
     void javaOSesChanged();
