@@ -2384,7 +2384,7 @@ void ResourceBackend::fetchShaderVersionsCf(const QString& modId, const QString&
         [this, modId](const QStringList& versions, const QVariantMap& details) {
             emit shaderVersionsPartial(modId, versions, details);
         },
-        [this, modId](const QString& err) { emit resourceVersionsFailed(modId, err); });
+        [this, modId](const QString& err) { emit resourceVersionsFailed(modId, err); }, true);
 }
 
 void ResourceBackend::fetchResourcepackVersionsCf(const QString& modId, const QString& gameVersion, const QString& loader)

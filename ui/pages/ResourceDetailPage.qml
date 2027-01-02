@@ -549,7 +549,10 @@ Item {
         }
     }
 
-    function capLoader(s) { return s.length > 0 ? s.charAt(0).toUpperCase() + s.slice(1) : s }
+    function capLoader(s) {
+        if (s === "optifine") return "OptiFine"
+        return s.length > 0 ? s.charAt(0).toUpperCase() + s.slice(1) : s
+    }
     function fmtSize(n) {
         if (!n || n <= 0) return ""
         if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB"
@@ -720,6 +723,10 @@ Item {
     function targetLabel(target) {
         var loader = target.loaderType || qsTr("原版")
         if (target.loaderVersion) loader += " " + target.loaderVersion
+        if (page.kind === "shader" && target.shaderLoaders && target.shaderLoaders.length > 0) {
+            var shaders = target.shaderLoaders.map(function(s) { return s === "iris" ? "Iris" : "OptiFine" })
+            loader = shaders.join(" / ")
+        }
         return target.id + " (" + target.mcVersion + " + " + loader + ")"
     }
 
@@ -756,7 +763,7 @@ Item {
 
     function requestInstallTargets() {
         if (page.kind === "shader" || page.kind === "resourcepack")
-            page.b.requestPackInstallTargets(++page.modMatchId, page.pendingModInstall.game, page.kind)
+            page.b.requestPackInstallTargets(++page.modMatchId, page.pendingModInstall.game, page.kind, page.pendingModInstall.loader)
         else
             page.b.requestModInstallTargets(++page.modMatchId, page.pendingModInstall.game, page.pendingModInstall.loader)
     }

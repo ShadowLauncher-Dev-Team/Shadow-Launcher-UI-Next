@@ -21,6 +21,7 @@
 #include "../core/modpack/modpack_common.h"
 #include "../core/modpack/modpack_exporter.h"
 #include "../core/local_mod_manager.h"
+#include "../core/shader_loader_detection.h"
 #include "../core/cf_api.h"
 #include "mod_update_backend.h"
 #include "../multiplayer/multiplayer_manager.h"
@@ -2028,7 +2029,8 @@ static bool modTargetAssetsPresent(const QString& root, const QJsonObject& json,
 
 static bool completeModInstance(const QString& root, const QString& instanceId,
                                 const QHash<QString, QString>& parentDirectories,
-                                QHash<QString, bool>& assetsChecked, bool vanilla)
+                                QHash<QString, bool>& assetsChecked, bool vanilla,
+                                ShaderLoaderDetection* shaderDetection = nullptr)
 {
     QString currentId = instanceId;
     QSet<QString> seen;
@@ -2079,6 +2081,8 @@ static bool completeModInstance(const QString& root, const QString& instanceId,
             if (!QDir::cleanPath(libPath).startsWith(librariesDir + QLatin1Char('/'))
                 || !modTargetFilePresent(libPath, expectedSize > 0 ? expectedSize : -1))
                 return false;
+            if (shaderDetection)
+                shaderDetection->recordLibrary(library.value(QStringLiteral("name")).toString());
         }
         if (!modTargetAssetsPresent(root, json, assetsChecked)) return false;
         if (parent.isEmpty()) break;
@@ -2095,13 +2099,14 @@ void ShadowBackend::requestModInstallTargets(int requestId, const QString& mcVer
     requestResourceInstallTargets(requestId, mcVersion, loader, QStringLiteral("mod"));
 }
 
-void ShadowBackend::requestPackInstallTargets(int requestId, const QString& mcVersion, const QString& kind)
+void ShadowBackend::requestPackInstallTargets(int requestId, const QString& mcVersion, const QString& kind,
+                                               const QString& shaderLoader)
 {
     if (kind != QStringLiteral("shader") && kind != QStringLiteral("resourcepack")) {
         emit modInstallTargetsReady(requestId, {});
         return;
     }
-    requestResourceInstallTargets(requestId, mcVersion, {}, kind);
+    requestResourceInstallTargets(requestId, mcVersion, shaderLoader, kind);
 }
 
 void ShadowBackend::requestResourceInstallTargets(int requestId, const QString& mcVersion,
@@ -2113,6 +2118,15 @@ void ShadowBackend::requestResourceInstallTargets(int requestId, const QString& 
     const auto cached = m_version->cachedMcVersions();
     const QString vanillaLabel = tr("原版");
     const QString want = loader.trimmed().toLower();
+    // 隔离布局由设置对象解析，工作线程只用快照，避免读错共享 mods 目录。
+    QHash<QString, QString> shaderGameDirs;
+    if (kind == QStringLiteral("shader") && !root.isEmpty()) {
+        const QDir versions(QDir(root).filePath(QStringLiteral("versions")));
+        for (const auto& entry : versions.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            if (!isVersionEntryLink(entry))
+                shaderGameDirs.insert(entry.fileName(), m_settings->getVersionGameDir(entry.fileName()));
+        }
+    }
     auto* watcher = new QFutureWatcher<QVariantList>(this);
     connect(watcher, &QFutureWatcher<QVariantList>::finished, this, [this, watcher, requestId, root, folder]() {
         const auto matches = watcher->result();
@@ -2138,6 +2152,8 @@ void ShadowBackend::requestResourceInstallTargets(int requestId, const QString& 
                 if (installing.contains(id)) continue;
                 if (!QFileInfo(target.value(QStringLiteral("jsonPath")).toString()).isFile()) continue;
                 const QString gameDir = m_settings->getVersionGameDir(id);
+                if (folder == QStringLiteral("shaderpacks")
+                    && target.value(QStringLiteral("gameDir")).toString() != gameDir) continue;
                 const QFileInfo destination(QDir(gameDir).filePath(folder));
                 if (gameDir.isEmpty() || !QFileInfo(gameDir).isDir() || (destination.exists() && !destination.isDir())) continue;
                 target.insert(QStringLiteral("gameDir"), gameDir);
@@ -2149,7 +2165,7 @@ void ShadowBackend::requestResourceInstallTargets(int requestId, const QString& 
         }
         emit modInstallTargetsReady(requestId, targets);
     });
-    watcher->setFuture(QtConcurrent::run([root, cached, vanillaLabel, mcVersion, want, kind]() {
+    watcher->setFuture(QtConcurrent::run([root, cached, vanillaLabel, mcVersion, want, kind, shaderGameDirs]() {
         QVariantList matches;
         if (root.isEmpty() || mcVersion.isEmpty()) return matches;
         const auto details = scanInstalledVersionDetails(root, cached, vanillaLabel);
@@ -2160,13 +2176,25 @@ void ShadowBackend::requestResourceInstallTargets(int requestId, const QString& 
         }
         QHash<QString, bool> assetsChecked;
         for (const auto& entry : details) {
-            const auto detail = entry.toMap();
+            auto detail = entry.toMap();
             if (detail.value(QStringLiteral("mcVersion")).toString() != mcVersion) continue;
             const QString loaderType = detail.value(QStringLiteral("loaderType")).toString();
             const bool vanilla = loaderType == vanillaLabel || loaderType.isEmpty();
             if (kind == QStringLiteral("mod")
                 && (want.isEmpty() ? !vanilla : (loaderType.toLower() != want || !detail.value(QStringLiteral("loaderFromMetadata")).toBool()))) continue;
-            if (!completeModInstance(root, detail.value(QStringLiteral("id")).toString(), parentDirectories, assetsChecked, vanilla)) continue;
+            const QString id = detail.value(QStringLiteral("id")).toString();
+            ShaderLoaderDetection shaderDetection;
+            const bool shader = kind == QStringLiteral("shader");
+            if (!completeModInstance(root, id, parentDirectories, assetsChecked, vanilla,
+                                     shader ? &shaderDetection : nullptr)) continue;
+            if (shader) {
+                const QString gameDir = shaderGameDirs.value(id);
+                if (gameDir.isEmpty()) continue;
+                const QStringList installed = shaderDetection.installedLoaders(gameDir);
+                if (!ShaderLoaderDetection::matches(installed, want)) continue;
+                detail.insert(QStringLiteral("shaderLoaders"), installed);
+                detail.insert(QStringLiteral("gameDir"), gameDir);
+            }
             matches.append(detail);
         }
         return matches;

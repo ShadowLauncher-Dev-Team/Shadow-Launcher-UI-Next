@@ -532,7 +532,8 @@ public:
     Q_INVOKABLE void refreshInstalled();
     Q_INVOKABLE void refreshVersionDetails();
     Q_INVOKABLE void requestModInstallTargets(int requestId, const QString& mcVersion, const QString& loader);
-    Q_INVOKABLE void requestPackInstallTargets(int requestId, const QString& mcVersion, const QString& kind);
+    Q_INVOKABLE void requestPackInstallTargets(int requestId, const QString& mcVersion, const QString& kind,
+                                               const QString& shaderLoader = {});
     Q_INVOKABLE void installVersion(const QString& versionId);
     Q_INVOKABLE void cancelVersionInstall(const QString& versionId);
     Q_INVOKABLE void dismissCard(const QString& installId);

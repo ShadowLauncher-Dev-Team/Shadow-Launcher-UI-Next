@@ -40,7 +40,7 @@ public:
                               const QString& loader,
                               std::function<void(const QStringList& versions,
                                                  const QVariantMap& details)> done,
-                              JsonFail fail);
+                              JsonFail fail, bool shaderFiles = false);
 
     /// 单个模组详情（/mods/{modId}）→ {project_id,name,slug,icon_url,summary}
     /// 供 CF 详情页前置依赖映射（取名称/图标后再去 Modrinth 检索）

@@ -199,7 +199,7 @@ void CfApi::search(int classId, const QString& query, int categoryId,
 void CfApi::fetchFilesAsVersions(const QString& modId, const QString& gameVersion,
                                  const QString& loader,
                                  std::function<void(const QStringList&, const QVariantMap&)> done,
-                                 JsonFail fail)
+                                 JsonFail fail, bool shaderFiles)
 {
     if (!m_engine) { if (fail) fail(QStringLiteral("无司南引擎")); return; }
 
@@ -216,7 +216,7 @@ void CfApi::fetchFilesAsVersions(const QString& modId, const QString& gameVersio
     auto self = std::make_shared<std::function<void()>>();
 
     // 把所有页收集完之后的装配：一个文件 × 每个 MC 版本 = 一条版本
-    auto assemble = [this, done, fail, gameVersion](const QJsonArray& files) {
+    auto assemble = [this, done, fail, gameVersion, shaderFiles](const QJsonArray& files) {
         QVariantMap detailMap;
         QStringList versionKeys;
         int fileSeq = 0;
@@ -230,11 +230,16 @@ void CfApi::fetchFilesAsVersions(const QString& modId, const QString& gameVersio
             // 这里对齐同一口径，QML 侧无需改动（它只读 game_version 建筛选集合）。
             QStringList mcVers;
             QString loaderName;
+            QVariantList shaderLoaders;
             const QJsonArray gvs = f.value(QStringLiteral("gameVersions")).toArray();
             for (const QJsonValue& gv : gvs) {
                 const QString s = gv.toString();
                 if (isMcVersion(s)) {
                     if (!mcVers.contains(s)) mcVers.append(s);
+                } else if (shaderFiles) {
+                    const QString tag = s.toLower();
+                    if ((tag == QStringLiteral("iris") || tag == QStringLiteral("optifine"))
+                        && !shaderLoaders.contains(tag)) shaderLoaders.append(tag);
                 } else if (isLoaderName(s) && loaderName.isEmpty()) {
                     loaderName = s;   // 首个加载器为准（同一个文件不会有多加载器标签）
                 }
@@ -299,7 +304,8 @@ void CfApi::fetchFilesAsVersions(const QString& modId, const QString& gameVersio
                 QVariantMap d;
                 d.insert(QStringLiteral("game_version"), mcVer);
                 d.insert(QStringLiteral("game_versions"), gvAll);
-                d.insert(QStringLiteral("loaders"), QVariantList{loaderName.toLower()});
+                d.insert(QStringLiteral("loaders"), shaderFiles && !shaderLoaders.isEmpty()
+                         ? shaderLoaders : QVariantList{loaderName.toLower()});
                 // files 只装它自己那一个文件：QML 的 currentFile 直接取这条的顶层字段/文件
                 d.insert(QStringLiteral("files"), QVariantList{fileEntry});
                 // 顶层便捷字段（与 Modrinth 详情结构对齐，QML 直接读取）
