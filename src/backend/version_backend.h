@@ -55,7 +55,8 @@ public:
         HasUserDataImportRole,
         CanCancelRole,
         CanRetryRole,
-        ImportFailedAtMsRole
+        ImportFailedAtMsRole,
+        IconUrlRole
     };
 
     explicit InstallCardModel(QObject* parent = nullptr);
@@ -220,7 +221,8 @@ public:
     Q_INVOKABLE void refreshVersionList();
     Q_INVOKABLE void refreshInstalled();
     Q_INVOKABLE void installVersion(const QString& versionId);
-    Q_INVOKABLE void cancelVersionInstall(const QString& versionId);
+    // 整合包任务自行播报取消结果，停止其底层会话时传 false。
+    Q_INVOKABLE void cancelVersionInstall(const QString& versionId, bool notifyUser = true);
     /// 空闲时清扫遗留的 %TEMP%/shadow-merged-*（取消/失败后兜底）。
     /// 只在"没有任何活跃合并上下文 + 没有安装在跑"时执行，避免误删别人正在用的目录。
     /// 返回清扫掉的目录数。
@@ -297,7 +299,7 @@ public:
     Q_INVOKABLE bool isModLoaderInstalling() const;
 
     // Resource / Mod download cards
-    Q_INVOKABLE void addResourceCard(const QString& cardId, const QString& displayName);
+    Q_INVOKABLE void addResourceCard(const QString& cardId, const QString& displayName, const QString& iconUrl = {});
     Q_INVOKABLE void updateResourceCard(const QString& cardId, qreal progress, const QString& status, qint64 speed = 0);
     /// 资源下载失败：卡片标记失败态（红名+错误信息+可关闭），保留卡片等待手动关闭
     Q_INVOKABLE void failResourceCard(const QString& cardId, const QString& error);
@@ -308,7 +310,7 @@ public:
     // ── 整合包任务卡片（原生卡片通道：QML 经 InstallCardModel::cardData 轮询）──
     // 卡片生命周期与普通下载任务完全一致：add → 逐步更新 → 完成/失败后由
     // DownloadQueueCard 的自动收拢/手动关闭触发 dismissCard → removeTaskCard。
-    void addTaskCard(const QString& cardId, const QString& displayName);
+    void addTaskCard(const QString& cardId, const QString& displayName, const QString& iconUrl = {});
     void updateTaskCard(const QString& cardId, qreal progress, const QString& phase,
                                     bool failed = false, const QString& error = QString(),
                                     qint64 speed = 0, bool canCancel = true,

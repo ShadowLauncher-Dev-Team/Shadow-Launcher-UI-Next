@@ -502,7 +502,7 @@ Item {
                     shimmerPhase: page.shinePhase
                     onClicked: page.openDetail(page.kind, {
                         slug: model.slug, title: model.title, zh: model.zh,
-                        desc: model.desc, icon: model.icon, downloads: model.downloads,
+                        desc: model.desc, icon: model.icon, iconRaw: model.iconRaw, downloads: model.downloads,
                         source: model.source, dateModified: model.dateModified
                     })
                 }

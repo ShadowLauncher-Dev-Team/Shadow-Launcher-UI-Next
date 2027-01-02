@@ -5969,6 +5969,14 @@
 <context>
     <name>ShadowLauncher::ModpackInstallTask</name>
     <message>
+        <source>已取消整合包导入</source>
+        <translation>已取消整合包导入</translation>
+    </message>
+    <message>
+        <source>已取消 %1 的安装</source>
+        <translation>已取消 %1 的安装</translation>
+    </message>
+    <message>
         <source>等待选择可选组件</source>
         <translation>等待选择可选组件</translation>
     </message>

@@ -536,7 +536,7 @@ Item {
                 for (var w = 0; w < waiting.length; ++w) {
                     var pend = waiting[w]
                     page.pushJob(file.url, file.filename || pend.filename,
-                                 file.size || 0, file.sha1 || "", pend.label)
+                                 file.size || 0, file.sha1 || "", pend.label, pend.icon)
                 }
             } else {
                 // 关键：拿不到下载地址时**必须说出来**，否则前置静默消失 ——
@@ -591,7 +591,7 @@ Item {
         var v = page.currentFile
         if (!v || v.url.length === 0) { page.status = qsTr("该组合没有可下载文件"); return }
         var filename = v.filename || ((page.kind === "shader" || page.kind === "resourcepack") ? page.slug + ".zip" : "")
-        page.pushJob(v.url, filename, v.size, v.sha1, v.version)
+        page.pushJob(v.url, filename, v.size, v.sha1, v.version, page.item.iconRaw || page.item.icon || "")
     }
 
     // 本次要下载的全部条目（主文件 + 勾选的前置）。url 为空表示元数据还没解析出来。
@@ -684,7 +684,7 @@ Item {
                         url: v.url, filename: v.filename || ((page.kind === "datapack" || page.kind === "shader" || page.kind === "resourcepack") ? page.slug + ".zip" : page.kind === "modpack"
                             ? page.slug + (page.isCfProject ? ".zip" : ".mrpack")
                             : page.depFallbackName({ slug: page.slug, version_number: v.version })),
-                        size: v.size || 0, sha1: v.sha1 || "" })
+                        size: v.size || 0, sha1: v.sha1 || "", icon: page.item.iconRaw || page.item.icon || "" })
         if (page.kind === "modpack" || page.kind === "datapack"
                 || page.kind === "shader" || page.kind === "resourcepack") return jobs
         for (var i = 0; i < page.deps.length; ++i) {
@@ -702,6 +702,7 @@ Item {
                 // 兜底名必须唯一：空串会退成 download.jar，多前置互相覆盖
                 filename: (cached && cached.filename) ? cached.filename
                           : ((d.filename && d.filename.length > 0) ? d.filename : page.depFallbackName(d)),
+                icon: d.icon_url || "",
                 depId: d.project_id || "",
                 depType: d.dependency_type || "required",
                 size: cached ? (cached.size || 0) : (d.size || 0),
@@ -836,7 +837,7 @@ Item {
         // 确认框打开时记住选中的文件；版本列表继续加载时也不会替换安装目标。
         page.pendingModpackInstall = {
             url: v.url, filename: filename, size: v.size || 0, sha1: v.sha1 || "",
-            packName: page.item.title || filename, icon: page.item.icon || ""
+            packName: page.item.title || filename, icon: page.item.iconRaw || page.item.icon || ""
         }
         var suggested = page.b.suggestModpackVersionName(filename)
         modpackNameInput.text = suggested
@@ -917,7 +918,7 @@ Item {
         for (var i = 0; i < jobs.length; ++i) {
             var j = jobs[i]
             if (j.url.length > 0) {
-                page.pushJob(j.url, j.filename, j.size, j.sha1, j.label)
+                page.pushJob(j.url, j.filename, j.size, j.sha1, j.label, j.icon)
             } else if (j.versionId.length > 0) {
                 // 前置文件元数据未解析 → 先取，回来再入队。
                 // key 必须带 project_id：只拿 version_id 当 key 时，两个前置
@@ -941,9 +942,9 @@ Item {
         else page.status = qsTr("没有可下载的文件")
     }
 
-    function pushJob(url, filename, size, sha1, label) {
+    function pushJob(url, filename, size, sha1, label, icon) {
         var q = page.dlQueue.slice()
-        q.push({ url: url, filename: filename || (page.kind === "datapack" ? page.slug + ".zip" : "download.jar"), size: size || 0, sha1: sha1 || "", label: label || "" })
+        q.push({ url: url, filename: filename || (page.kind === "datapack" ? page.slug + ".zip" : "download.jar"), size: size || 0, sha1: sha1 || "", label: label || "", icon: icon || "" })
         page.dlQueue = q
         // 批量装填阶段不要自动开跑（由 startPlan 装完统一启动）
         if (q.length === 1 && !page.batchFilling) page.nextInQueue()
@@ -975,7 +976,7 @@ Item {
                 else page.finishBatch()
                 return
             }
-            var dlId = page.b.downloadModFile(j.url, path, j.filename, j.size, j.sha1)
+            var dlId = page.b.downloadModFile(j.url, path, j.filename, j.size, j.sha1, 0, -1, j.icon || "")
             if (dlId > 0) { page.myIds = page.myIds.concat([dlId]); page.submitted++ }
             page.dlQueue = page.dlQueue.slice(1)
             page.pendingJob = null
@@ -1410,7 +1411,7 @@ Item {
                 if (page.batchMode) page.targetDir = path.substring(0, cut)
             }
             if (j && page.b) {
-                var dlId = page.b.downloadModFile(j.url, path, j.filename, j.size, j.sha1)
+                var dlId = page.b.downloadModFile(j.url, path, j.filename, j.size, j.sha1, 0, -1, j.icon || "")
                 if (dlId > 0) { page.myIds = page.myIds.concat([dlId]); page.submitted++ }
                 if (page.toast) page.toast.show(qsTr("开始下载 %1").arg(j.filename), 2400, "info")
             }

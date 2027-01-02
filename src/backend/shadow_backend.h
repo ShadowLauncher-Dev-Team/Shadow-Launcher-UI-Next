@@ -610,7 +610,7 @@ public:
                                     const QString& versionName = {});
     bool modpackBusy() const;
     Q_INVOKABLE int downloadModFile(const QString& url, const QString& savePath, const QString& displayName,
-                                    qint64 expectedSize, const QString& sha1, qint64 receivedOffset = 0, int resumeId = -1);
+                                    qint64 expectedSize, const QString& sha1, qint64 receivedOffset = 0, int resumeId = -1, const QString& iconUrl = {});
     Q_INVOKABLE void cancelModFileDownload(int downloadId);
     Q_INVOKABLE void pauseModFileDownload(int downloadId);
     Q_INVOKABLE void resumeModFileDownload(int downloadId);

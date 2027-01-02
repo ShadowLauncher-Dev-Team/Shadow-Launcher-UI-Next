@@ -1701,7 +1701,7 @@ void VersionBackend::finishStepsAsTerminal(const QString& installId, const QStri
     }
 }
 
-void VersionBackend::cancelVersionInstall(const QString& versionId)
+void VersionBackend::cancelVersionInstall(const QString& versionId, bool notifyUser)
 
 {
 
@@ -1986,7 +1986,8 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
         qDebug() << "[cancelVersionInstall] Merged card cancelled:" << versionId;
         // Do NOT emit installComplete here — that would trigger "下载完成" toast in QML.
         // cancelNotification already shows the correct cancel toast.
-        emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
+        if (notifyUser)
+            emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
         emit logMessage(tr("已取消 %1 的安装").arg(versionId));
         setInstalling(false);
         emit installStateChanged();
@@ -2012,13 +2013,18 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
         for (int i = 0; i < m_installQueue.size(); ++i) {
             if (m_installQueue[i] == versionId || m_installQueue[i] == resolvedId) {
                 m_installQueue.removeAt(i);
-                emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
+                if (notifyUser)
+                    emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
                 emit logMessage(tr("已取消队列中的 %1").arg(versionId));
                 emit installStateChanged();
                 emit downloadQueueChanged();
                 return;
             }
         }
+        // 卡片已经移除的迟到取消请求不再进入 JSON 阶段的取消分支。
+        if (!m_activeIds.contains(versionId) && !m_activeIds.contains(resolvedId)
+            && !m_pendingJsonReplies.contains(resolvedId)) return;
+
         // ── 下载器未创建（版本 JSON 下载阶段）的取消：
         // 标记取消（JSON 回来后 processVersionJson 会 abort 不创建下载器）+
         // 清理 activeIds/count —— 否则取消无效且 activeIds 残留导致重装卡死
@@ -2040,7 +2046,8 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
             finishStepsAsTerminal(resolvedId, QStringLiteral("failed"));
             updateCardFromSession(resolvedId, versionId, QStringLiteral("version"));
         }
-        emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
+        if (notifyUser)
+            emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
         emit logMessage(tr("已取消 %1 的安装").arg(versionId));
         emit installStateChanged();
         return;
@@ -2052,7 +2059,8 @@ void VersionBackend::cancelVersionInstall(const QString& versionId)
     auto dl = m_downloaders.value(resolvedId, nullptr);
     if (dl) dl->cancel();
 
-    emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
+    if (notifyUser)
+        emit cancelNotification(versionId, tr("已取消 %1 的安装").arg(versionId));
     emit logMessage(tr("已取消 %1 的安装").arg(versionId));
 
     m_activeIds.removeOne(resolvedId);
@@ -7916,6 +7924,7 @@ InstallCard VersionBackend::resourceCardToInstallCard(const QString& cardId) con
     const QVariantMap cm = m_extraCards.value(cardId);
     c.type = cm.value(QStringLiteral("type"), QStringLiteral("resource")).toString();
     c.name = cm.value(QStringLiteral("displayName"), cardId).toString();
+    c.iconUrl = cm.value(QStringLiteral("iconUrl")).toString();
     c.progress = qBound(0.0, cm.value(QStringLiteral("totalProgress"), 0.0).toReal(), 1.0);
     c.speed = cm.value(QStringLiteral("speed"), QVariant::fromValue<qint64>(0)).value<qint64>();
     c.phase = cm.value(QStringLiteral("installPhase"), QString()).toString();
@@ -7927,12 +7936,13 @@ InstallCard VersionBackend::resourceCardToInstallCard(const QString& cardId) con
     return c;
 }
 
-void VersionBackend::addResourceCard(const QString& cardId, const QString& displayName) {
+void VersionBackend::addResourceCard(const QString& cardId, const QString& displayName, const QString& iconUrl) {
 
     QVariantMap c;
     c["installId"] = cardId;
     c["installType"] = QStringLiteral("resource");
     c["displayName"] = displayName;
+    c["iconUrl"] = iconUrl;
     c["totalProgress"] = 0.0;
     c["speed"] = QVariant::fromValue<qint64>(0);
     c["installPhase"] = QString();
@@ -7948,6 +7958,7 @@ void VersionBackend::addResourceCard(const QString& cardId, const QString& displ
         InstallCard card;
         card.iid = cardId;
         card.name = displayName;
+        card.iconUrl = iconUrl;
         card.type = QStringLiteral("resource");
         m_installCardsModel->appendRow(card);
     }
@@ -8064,6 +8075,7 @@ InstallCard VersionBackend::taskCardToInstallCard(const QString& cardId) const
     const QVariantMap m = m_taskCards.value(cardId);
     c.name = m.value(QStringLiteral("displayName"), cardId).toString();
     c.type = QStringLiteral("modpack");
+    c.iconUrl = m.value(QStringLiteral("iconUrl")).toString();
     c.progress = qBound(0.0, m.value(QStringLiteral("totalProgress"), 0.0).toReal(), 1.0);
     c.speed = m.value(QStringLiteral("speed"), QVariant::fromValue<qint64>(0)).value<qint64>();
     c.phase = m.value(QStringLiteral("installPhase"), QString()).toString();
@@ -8078,11 +8090,12 @@ InstallCard VersionBackend::taskCardToInstallCard(const QString& cardId) const
     return c;
 }
 
-void VersionBackend::addTaskCard(const QString& cardId, const QString& displayName)
+void VersionBackend::addTaskCard(const QString& cardId, const QString& displayName, const QString& iconUrl)
 {
     if (cardId.isEmpty()) return;
     QVariantMap m;
     m[QStringLiteral("displayName")] = displayName;
+    m[QStringLiteral("iconUrl")] = iconUrl;
     m[QStringLiteral("totalProgress")] = 0.0;
     m[QStringLiteral("speed")] = QVariant::fromValue<qint64>(0);
     m[QStringLiteral("installPhase")] = QString();
@@ -8421,6 +8434,7 @@ QVariant InstallCardModel::data(const QModelIndex& index, int role) const {
 
     switch (role) {
 
+    case IconUrlRole:   return c.iconUrl;
     case IidRole:       return c.iid;
 
     case NameRole:      return c.name;
@@ -8483,6 +8497,7 @@ QHash<int, QByteArray> InstallCardModel::roleNames() const {
 
     return {
 
+        {IconUrlRole, "iconUrl"},
         {IidRole, "iid"},
 
         {NameRole, "name"},
@@ -8620,6 +8635,7 @@ QVariantMap InstallCardModel::cardData(int row) const {
     QVariantMap map;
     if (row < 0 || row >= m_cards.size()) return map;
     const auto& c = m_cards[row];
+    map["iconUrl"] = c.iconUrl;
     map["iid"] = c.iid;
     map["name"] = c.name;
     map["type"] = c.type;

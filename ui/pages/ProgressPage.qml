@@ -187,9 +187,28 @@ Item {
     // 包括 steps（步骤状态变化而数量不变时得通知 delegate）。
     function rowSignature(it) {
         return JSON.stringify([
-            it.name, it.phase, it.progress, it.speed, it.eta,
+            it.name, it.iconUrl, it.phase, it.progress, it.speed, it.eta,
             it.failed, it.error, it.canCancel, it.canRetry, it.steps
         ])
+    }
+
+    // 使用资源图标缓存，兼容服务端返回的 WebP 图标。
+    property var _iconPaths: ({})
+    function cardIconPath(url) {
+        if (!url || !page.b) return ""
+        if (/^(file|qrc):/i.test(url)) return url
+        if (page._iconPaths[url] !== undefined) return page._iconPaths[url]
+        var paths = page._iconPaths
+        paths[url] = page.b.resolveIconUrl(url) || ""
+        return paths[url]
+    }
+    Connections {
+        target: page.b
+        function onIconReady(url, localPath) {
+            if (page._iconPaths[url] === undefined) return
+            page._iconPaths[url] = localPath
+            page.recalc()
+        }
     }
 
     function recalc() {
@@ -246,7 +265,7 @@ Item {
             list.push({
                 // rev 每次 push 都换新值：set() 后 delegate 只重算一次步骤相关绑定
                 rev: (page._stepsRev = page._stepsRev + 1),
-                iid: r.iid, name: r.name || r.iid, phase: r.phase,
+                iid: r.iid, name: r.name || r.iid, phase: r.phase, iconUrl: page.cardIconPath(r.iconUrl || ""),
                 progress: r.progress || 0, speed: r.speed || 0, eta: r.eta || 0,
                 steps: (r.steps || []).map(function(s) {
                     return { name: s.name, detail: s.detail, status: s.status, percentage: s.percentage, show: s.show }
@@ -539,6 +558,7 @@ Item {
                 readonly property real sp: speed || 0
                 readonly property string ph: phase || ""
                 readonly property string cardName: name || ""
+                readonly property string cardIcon: iconUrl || ""
                 readonly property string cardError: error || ""
                 readonly property string cardIid: iid
                 readonly property bool cardCanRetry: canRetry
@@ -569,8 +589,18 @@ Item {
                     color: tcard.isFailed ? Qt.rgba(0.973, 0.443, 0.443, .06) : Theme.bgCard
                     border.color: tcard.isFailed ? Qt.rgba(0.973, 0.443, 0.443, .25) : Theme.bgInput
                     border.width: 1
+                    Image {
+                        id: resourceIcon
+                        anchors.fill: parent
+                        anchors.margins: 4
+                        source: tcard.isFailed ? "" : tcard.cardIcon
+                        fillMode: Image.PreserveAspectFit
+                        asynchronous: true
+                        visible: status === Image.Ready
+                    }
                     SIcon {
                         anchors.centerIn: parent
+                        visible: !resourceIcon.visible
                         name: tcard.isFailed ? "alert-triangle" : "box"
                         size: 15
                         color: tcard.choosingComponents ? Theme.warn : (tcard.isFailed ? Theme.dangerText : Theme.fg2)

@@ -527,6 +527,11 @@ Item {
             toastHost.show(message, 3000)
         }
 
+        function onCancelNotification(installId, message) {
+            if (message && message.length > 0)
+                toastHost.show(message, 3000, "warning", true)
+        }
+
         // 更新下载完成：常驻可点，点了重启并由 SLUpdater 安装
         function onUpdateReadyForRestart(version) {
             var v = (version && version.length > 0) ? version : qsTr("新版本")

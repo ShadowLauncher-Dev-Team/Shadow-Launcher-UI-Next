@@ -529,14 +529,14 @@ void ModpackInstallTask::runExtract()
         }
 
         QMetaObject::invokeMethod(this, [this, fatal, fatalError, totalExtracted, epoch]() {
-            if (epoch != m_epoch) return;   // 旧任务迟到回调
-            if (fatal) {
-                fail(fatalError);
-                return;
-            }
+            if (epoch != m_epoch || !m_busy) return;   // 旧任务迟到回调
             if (m_cancel) {
                 rollback();
                 finishCancelled();
+                return;
+            }
+            if (fatal) {
+                fail(fatalError);
                 return;
             }
             onExtracted(totalExtracted);
@@ -729,7 +729,7 @@ void ModpackInstallTask::onDownloadAllFinished(bool cancelled)
         // 确定性失败没有"保留成果重试"的意义：拆掉 merged 上下文，避免临时目录残留
         // （实测：仅 fail() 时 shadow-merged-* 会留在 %TEMP%，因为没有走 cancel 路径）。
         if (m_vb && !m_mcSessionId.isEmpty())
-            m_vb->cancelVersionInstall(m_mcSessionId);
+            m_vb->cancelVersionInstall(m_mcSessionId, false);
         fail(err);
         return;
     }
@@ -1110,7 +1110,13 @@ void ModpackInstallTask::runFinalize()
 
 void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
 {
+    if (!m_busy) return;
     const quint64 epoch = m_epoch;
+    if (m_cancel) {
+        rollback();
+        finishCancelled();
+        return;
+    }
     if (!m_meta.loaderType.isEmpty() || !m_meta.loaderVersion.isEmpty()) {
         fail(tr("加载器版本配置缺失，无法用原版配置替代（%1）").arg(m_targetName));
         return;
@@ -1119,12 +1125,6 @@ void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
         fail(tr("版本 JSON 缺失（%1），安装流程异常").arg(m_versionDir + QLatin1Char('/') + m_targetName + QLatin1String(".json")));
         return;
     }
-    if (m_cancel) {
-        rollback();
-        finishCancelled();
-        return;
-    }
-
     // 按全局源策略排序：官方优先时 launchermeta 在前（另一源兜底）
     static const char* kMirrorManifest = "https://bmclapi2.bangbang93.com/mc/game/version_manifest.json";
     static const char* kOfficialManifest = "https://launchermeta.mojang.com/mc/game/version_manifest.json";
@@ -1142,7 +1142,12 @@ void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
     HttpClient& http = HttpClient::instance();
     http.get(QLatin1String(kManifestUrls[idx]),
              [this, &http, mcVersion, jsonPath, targetName, attempt, epoch](int status, const QByteArray& body) {
-        if (epoch != m_epoch) return;   // 旧任务迟到回调
+        if (epoch != m_epoch || !m_busy) return;   // 旧任务迟到回调
+        if (m_cancel) {
+            rollback();
+            finishCancelled();
+            return;
+        }
         Q_UNUSED(status);
         QJsonParseError perr;
         const QJsonDocument doc = QJsonDocument::fromJson(body, &perr);
@@ -1162,7 +1167,7 @@ void ModpackInstallTask::ensureVersionJsonFallback(int attempt)
             return;
         }
         http.get(versionUrl, [this, &http, jsonPath, targetName, attempt, epoch](int st2, const QByteArray& vbody) {
-            if (epoch != m_epoch) return;
+            if (epoch != m_epoch || !m_busy) return;
             Q_UNUSED(http);
             if (m_cancel) {
                 rollback();
@@ -1332,6 +1337,15 @@ void ModpackInstallTask::cancel()
 {
     if (!m_busy || m_cancel) return;
     m_cancel = true;
+    // 卡片取消会立即移除卡片，解压等阶段又在后台收尾，无法靠卡片终态提示。
+    // 在接受取消时走全局提示通道，重复取消由上面的守卫过滤。
+    if (m_vb) {
+        const QString name = !m_targetName.isEmpty() ? m_targetName
+            : !m_userVersionName.isEmpty() ? m_userVersionName
+            : QFileInfo(m_zipPath).completeBaseName();
+        emit m_vb->cancelNotification(m_cardId, name.isEmpty() ? tr("已取消整合包导入")
+                                                             : tr("已取消 %1 的安装").arg(name));
+    }
     // 取消：任务卡片立即销毁（不等待下载停止/回滚清理完成）。
     // 后台继续收尾；卡片从模型移除后，迟到更新全部因任务卡不注册而自动忽略。
     if (m_vb && !m_cardId.isEmpty()) {
@@ -1361,7 +1375,7 @@ void ModpackInstallTask::cancel()
         emit logLine(tr("→ 正在终止版本安装（会话 %1）…").arg(m_mcSessionId));
         qCWarning(logMod).noquote() << QStringLiteral("[追踪] 整合包取消 → cancelVersionInstall 会话=%1")
                                             .arg(m_mcSessionId);
-        m_vb->cancelVersionInstall(m_mcSessionId);
+        m_vb->cancelVersionInstall(m_mcSessionId, false);
     }
     if (!dlRunning && !mcRunning) {
         if (m_loaderRetryMode) {
@@ -1405,7 +1419,7 @@ void ModpackInstallTask::fail(const QString& error)
         m_pendingFail = error;
         emit logLine(tr("⚠ %1（等待版本安装停止后回滚）").arg(error));
         // ⚠ 同 cancel()：用会话 id（merged=targetName / vanilla=mcVersion）
-        m_vb->cancelVersionInstall(m_mcSessionId);
+        m_vb->cancelVersionInstall(m_mcSessionId, false);
         return;   // onMcInstallFinished 汇合后 fail(m_pendingFail) 统一出口
     }
 
@@ -1705,7 +1719,7 @@ void ModpackInstallTask::initTaskCard()
     }
     m_cardSyncTimer->start();
     m_vb->setModpackCard(m_cardId, [this]() { cancel(); });   // 卡片原生取消控件转发
-    m_vb->addTaskCard(m_cardId, tr("导入整合包"));
+    m_vb->addTaskCard(m_cardId, tr("导入整合包"), m_packIcon);
     m_vb->updateTaskCardSteps(m_cardId, m_cardSteps);
     pushCardLog(tr("开始导入整合包"));
 }
