@@ -36,9 +36,9 @@ Item {
     property bool _autoOpened: false
 
     // ── 动效：入场预算 ──
-    // 后端渐进式推送，已有卡片原地更新。只给首次显示的 delegate 发放入场预算，
-    // 后续渐进合并直接到位。
+    // 首批卡片使用错峰入场，后续渐进合并使用网格的增删、位移过渡。
     property int staggerBudget: 0
+    property bool animatePoolMerge: false
     // 骨架屏 / 卡片高光共用的相位（0..1），由本页统一推进，delegate 不各自持有动画
     property real shinePhase: 0
     NumberAnimation {
@@ -224,6 +224,7 @@ Item {
         // 必须清零：ticks 原来只在 running 由 false 变 true 时归零，而连续搜索/翻页时
         // busy 一直是 true，计数会跨搜索一路累加 —— 后面某次搜索一上来就撞上限、条立刻关掉。
         settleTimer.ticks = 0
+        page.animatePoolMerge = false
         page.staggerBudget = Theme.staggerMax
         var q = page.query.trim()
         var off = page.pageNo * page.pageSize
@@ -250,6 +251,7 @@ Item {
     // 结果到达：按池子切片，以来源和 slug 为身份增量更新网格。
     // 慢源保护定时器可能原样重发已显示的池，不能因此销毁卡片或重跑入场动画。
     function applyPool(items) {
+        page.animatePoolMerge = page.staggerBudget === 0 && listModel.count > 0
         page.pool = items || []
         if (page.pool.length > 0) page.searchError = ""
         var start = page.pageNo * page.pageSize
@@ -294,7 +296,7 @@ Item {
                 if (current[role] !== row[role]) listModel.setProperty(rowIndex, role, row[role])
             }
         }
-        // 只允许首批可见卡片使用入场预算，晚到的资源即时加入。
+        // 只允许首批可见卡片使用错峰入场，晚到资源由 GridView 的过渡处理。
         if (page.staggerBudget > 0 && listModel.count > 0) {
             grid.forceLayout()
             page.staggerBudget = 0
@@ -321,6 +323,7 @@ Item {
     }
 
     onTabIndexChanged: {
+        page.animatePoolMerge = false
         listModel.clear(); page.pool = []; page.pageNo = 0; page.query = ""; page.source = 0
         page.doSearch(0)
     }
@@ -494,6 +497,21 @@ Item {
             cellWidth: Math.floor(width / page.cols)
             cellHeight: 156
 
+            // 只有渐进合并产生真实的列表变动时才触发这些过渡。
+            // 首批卡片继续由 delegate 自身错峰入场，重复结果不会触发 GridView transition。
+            add: Transition {
+                enabled: page.animatePoolMerge
+                NumberAnimation { property: "mergeOpacity"; from: 0; to: 1; duration: Theme.durSlow; easing.type: Theme.easeEnter }
+                NumberAnimation { property: "mergeOffset"; from: 8; to: 0; duration: Theme.durSlow; easing.type: Theme.easeEnter }
+            }
+            move: Transition {
+                enabled: page.animatePoolMerge
+                NumberAnimation { properties: "x,y"; duration: Theme.durSlow; easing.type: Theme.easeStandard }
+            }
+            displaced: Transition {
+                enabled: page.animatePoolMerge
+                NumberAnimation { properties: "x,y"; duration: Theme.durSlow; easing.type: Theme.easeStandard }
+            }
             delegate: Item {
                 id: cell
                 readonly property bool lastCol: (index % page.cols) === (page.cols - 1)
@@ -503,17 +521,28 @@ Item {
                 // 入场：从下方 14px + 0 透明浮上来，按格子序号错峰
                 property bool shown: false
                 property bool animateEntrance: false
-                opacity: cell.shown ? 1 : 0
-                Behavior on opacity {
+                property real mergeOpacity: 1
+                property real mergeOffset: 0
+                property real entranceOpacity: cell.shown ? 1 : 0
+                property real entranceOffset: cell.shown ? 0 : 14
+                opacity: cell.entranceOpacity * cell.mergeOpacity
+                enabled: !cellExit.running
+                Behavior on entranceOpacity {
                     enabled: cell.animateEntrance
                     NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeEnter }
                 }
-                transform: Translate {
-                    y: cell.shown ? 0 : 14
-                    Behavior on y {
-                        enabled: cell.animateEntrance
-                        NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeEnter }
-                    }
+                Behavior on entranceOffset {
+                    enabled: cell.animateEntrance
+                    NumberAnimation { duration: Theme.durSlow; easing.type: Theme.easeEnter }
+                }
+                transform: Translate { y: cell.entranceOffset + cell.mergeOffset }
+                // 同一批合并会同时删除、插入和移动；保留离场 delegate 到淡出结束。
+                GridView.onRemove: if (page.animatePoolMerge) cellExit.start()
+                SequentialAnimation {
+                    id: cellExit
+                    PropertyAction { target: cell; property: "GridView.delayRemove"; value: true }
+                    NumberAnimation { target: cell; property: "mergeOpacity"; to: 0; duration: Theme.durBase; easing.type: Theme.easeExit }
+                    PropertyAction { target: cell; property: "GridView.delayRemove"; value: false }
                 }
                 Timer {
                     id: cellDelay
