@@ -96,11 +96,12 @@ void JavaBackend::setSelectedOS(const QString &o) {
 void JavaBackend::ensureVersionsLoaded()
 {
     if (!m_versions.isEmpty() || m_versionsFetching) return;
-    m_versionsFetching = true;
     refreshVersions();
 }
 
 void JavaBackend::refreshVersions() {
+    if (m_versionsFetching) return;
+    m_versionsFetching = true;
     qCInfo(logJava) << QStringLiteral("刷新Java版本列表");
     fetchUrl(m_baseUrl + "/", [this](const QStringList &dirs) {
         m_versionsFetching = false;
@@ -116,10 +117,12 @@ void JavaBackend::refreshVersions() {
         });
         qCInfo(logJava) << QStringLiteral("版本列表刷新完成 共%1个").arg(m_versions.size());
         emit javaVersionsChanged();
+        emit javaVersionsRefreshFinished(true);
     }, [this](int code, const QString &err) {
         // 失败要复位：否则 ensureVersionsLoaded 会一直以为「请求在途」，用户下次进页面也不会重试
         m_versionsFetching = false;
         qCWarning(logJava) << QStringLiteral("版本列表刷新失败 code=%1 %2").arg(code).arg(err);
+        emit javaVersionsRefreshFinished(false);
     });
 }
 

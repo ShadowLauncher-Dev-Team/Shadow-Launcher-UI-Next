@@ -65,6 +65,16 @@ Item {
     ]
 
     // ── 生命周期 ──
+    property bool versionsRefreshPending: false
+
+    function refreshCurrent() {
+        if (!java) return
+        scanToastPending = true
+        refreshLocal()
+        versionsRefreshPending = true
+        java.refreshVersions()
+    }
+
     function refreshLocal() {
         if (!java) return
         if (scanning) return
@@ -321,6 +331,12 @@ Item {
             page.refreshLocal()
         }
         function onSystemJavaScanFinished() { page.finishScan() }
+        function onJavaVersionsRefreshFinished(ok) {
+            if (!page.versionsRefreshPending) return
+            page.versionsRefreshPending = false
+            if (page.toast)
+                page.toast.show(ok ? qsTr("Java 在线版本刷新成功") : qsTr("Java 在线版本刷新失败"), 2200, ok ? "info" : "warning", true)
+        }
         function onJavaArchsChanged() { page.autoPickArchOs() }
         function onJavaOSesChanged() { page.autoPickArchOs() }
         function onDownloadProgress(pct, dl, total, speed) {
