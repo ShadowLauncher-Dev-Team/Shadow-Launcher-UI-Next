@@ -2061,6 +2061,16 @@
     </message>
 
     <message>
+        <source>要安装此光影吗？</source>
+        <translation>要安装此光影吗？</translation>
+    </message>
+
+    <message>
+        <source>要安装此资源包吗？</source>
+        <translation>要安装此资源包吗？</translation>
+    </message>
+
+    <message>
         <source>要安装此 Mod 吗？</source>
         <translation>要安装此 Mod 吗？</translation>
     </message>
@@ -11509,10 +11519,20 @@
         <translation>下载与安装</translation>
     </message>
     <message>
+        <source>资源实例匹配</source>
+        <translation>资源实例匹配</translation>
+    </message>
+
+    <message>
         <location filename="../ui/pages/ExperimentalPage.qml" line="99"/>
         <source>Mod 实例匹配</source>
         <translation>Mod 实例匹配</translation>
     </message>
+    <message>
+        <source>下载 Mod、光影和资源包时筛选已安装实例，选择目标实例或另存为。关闭后直接另存为。</source>
+        <translation>下载 Mod、光影和资源包时筛选已安装实例，选择目标实例或另存为。关闭后直接另存为。</translation>
+    </message>
+
     <message>
         <location filename="../ui/pages/ExperimentalPage.qml" line="100"/>
         <source>下载 Mod 时筛选兼容的已安装实例，选择目标实例或另存为。关闭后直接另存为。</source>

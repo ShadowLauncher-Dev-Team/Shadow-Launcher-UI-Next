@@ -81,6 +81,7 @@ set(SOURCES
     src/core/mod_loader_installer.cpp
     src/core/java_runtime_installer.cpp
     src/core/local_mod_manager.cpp
+    src/core/shader_loader_detection.cpp
     src/core/mod_updates.cpp
     src/backend/mod_update_backend.cpp
     src/core/modpack_importer.cpp
@@ -1053,6 +1054,13 @@ if(SHADOW_BUILD_MODPACK_SELFTEST)
     )
     target_include_directories(CrashDetectorTest PRIVATE src)
     target_link_libraries(CrashDetectorTest PRIVATE Qt6::Core Qt6::CorePrivate)
+
+    add_executable(ShaderLoaderDetectionTest
+        tests/test_shader_loader_detection.cpp
+        src/core/shader_loader_detection.cpp
+    )
+    target_include_directories(ShaderLoaderDetectionTest PRIVATE src)
+    target_link_libraries(ShaderLoaderDetectionTest PRIVATE Qt6::Core Qt6::CorePrivate)
 endif()
 
 # ============================================================

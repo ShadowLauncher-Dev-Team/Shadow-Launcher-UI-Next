@@ -2097,6 +2097,16 @@
     </message>
 
     <message>
+        <source>要安装此光影吗？</source>
+        <translation>Install this shader pack?</translation>
+    </message>
+
+    <message>
+        <source>要安装此资源包吗？</source>
+        <translation>Install this resource pack?</translation>
+    </message>
+
+    <message>
         <source>要安装此 Mod 吗？</source>
         <translation>Install this mod?</translation>
     </message>
@@ -11542,10 +11552,20 @@ The directory of this version, including its mods, worlds and settings, will be 
         <translation>Downloads and installation</translation>
     </message>
     <message>
+        <source>资源实例匹配</source>
+        <translation>Resource instance matching</translation>
+    </message>
+
+    <message>
         <location filename="../ui/pages/ExperimentalPage.qml" line="99"/>
         <source>Mod 实例匹配</source>
         <translation>Mod instance matching</translation>
     </message>
+    <message>
+        <source>下载 Mod、光影和资源包时筛选已安装实例，选择目标实例或另存为。关闭后直接另存为。</source>
+        <translation>When downloading mods, shader packs, and resource packs, select a compatible installed instance or save as a file. Turn off to save as a file directly.</translation>
+    </message>
+
     <message>
         <location filename="../ui/pages/ExperimentalPage.qml" line="100"/>
         <source>下载 Mod 时筛选兼容的已安装实例，选择目标实例或另存为。关闭后直接另存为。</source>
